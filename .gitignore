@@ -1,0 +1,29 @@
+# Proprietary game files & third-party launchers (NEVER commit)
+/Game/
+/VodkaLauncher/
+/VodkaLauncherRdna/
+/AmericasLauncher/
+/unins000.dat
+/unins000.exe
+
+# Rust build artifacts
+/rp-framework/target/
+**/*.rs.bk
+
+# Frontend dependencies & build output
+/rp-framework/rp-nui-ui/node_modules/
+/rp-framework/rp-nui-ui/dist/
+
+# Local runtime databases & logs
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.log
+
+# Harness local runtime state (keep exported graph snapshot trackable)
+/.harness/*
+!/.harness/graph/
+/.harness/graph/*
+!/.harness/graph/graph.json

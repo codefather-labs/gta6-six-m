@@ -1,0 +1,508 @@
+use crate::error::DomainError;
+use crate::models::{Account, Character, CurrencyKind, Inventory, InventoryItem, LedgerEntry};
+use rp_protocol::{EntityTransform, Vec3};
+use rusqlite::{params, Connection, OptionalExtension};
+use std::path::Path;
+use std::sync::Mutex;
+use uuid::Uuid;
+
+/// Driven persistence port (Hexagonal Architecture).
+pub trait StoragePort: Send + Sync {
+    fn get_or_create_account(&self, username: &str, now_ms: i64) -> Result<Account, DomainError>;
+    fn list_characters(&self, account_id: Uuid) -> Result<Vec<Character>, DomainError>;
+    fn get_character(&self, character_id: Uuid) -> Result<Character, DomainError>;
+    fn create_character(&self, character: &Character) -> Result<(), DomainError>;
+    fn update_character_job(
+        &self,
+        character_id: Uuid,
+        job_id: &str,
+        job_grade: u16,
+    ) -> Result<Character, DomainError>;
+    fn update_character_transform(
+        &self,
+        character_id: Uuid,
+        transform: EntityTransform,
+        health: u16,
+        armor: u16,
+    ) -> Result<(), DomainError>;
+    fn transfer_currency(
+        &self,
+        from_id: Option<Uuid>,
+        to_id: Option<Uuid>,
+        amount: i64,
+        currency: CurrencyKind,
+        reason: &str,
+        now_ms: i64,
+    ) -> Result<LedgerEntry, DomainError>;
+    fn get_inventory(&self, character_id: Uuid) -> Result<Inventory, DomainError>;
+    fn upsert_inventory_item(
+        &self,
+        character_id: Uuid,
+        item: &InventoryItem,
+    ) -> Result<Inventory, DomainError>;
+    fn remove_inventory_item(
+        &self,
+        character_id: Uuid,
+        item_id: &str,
+        quantity: u32,
+    ) -> Result<Inventory, DomainError>;
+}
+
+pub struct SqliteStorage {
+    conn: Mutex<Connection>,
+}
+
+impl SqliteStorage {
+    pub fn open_in_memory() -> Result<Self, DomainError> {
+        let conn = Connection::open_in_memory().map_err(|e| DomainError::Storage(e.to_string()))?;
+        let storage = Self {
+            conn: Mutex::new(conn),
+        };
+        storage.migrate()?;
+        Ok(storage)
+    }
+
+    pub fn open_file(path: impl AsRef<Path>) -> Result<Self, DomainError> {
+        let conn = Connection::open(path).map_err(|e| DomainError::Storage(e.to_string()))?;
+        let storage = Self {
+            conn: Mutex::new(conn),
+        };
+        storage.migrate()?;
+        Ok(storage)
+    }
+
+    fn migrate(&self) -> Result<(), DomainError> {
+        let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        conn.execute_batch(
+            "
+            PRAGMA foreign_keys = ON;
+            CREATE TABLE IF NOT EXISTS accounts (
+                id TEXT PRIMARY KEY,
+                username TEXT NOT NULL UNIQUE,
+                created_at_ms INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS characters (
+                id TEXT PRIMARY KEY,
+                account_id TEXT NOT NULL REFERENCES accounts(id),
+                first_name TEXT NOT NULL,
+                last_name TEXT NOT NULL,
+                cash INTEGER NOT NULL CHECK (cash >= 0),
+                bank INTEGER NOT NULL CHECK (bank >= 0),
+                job_id TEXT NOT NULL,
+                job_grade INTEGER NOT NULL,
+                health INTEGER NOT NULL,
+                armor INTEGER NOT NULL,
+                pos_x REAL NOT NULL,
+                pos_y REAL NOT NULL,
+                pos_z REAL NOT NULL,
+                heading REAL NOT NULL,
+                max_weight_grams INTEGER NOT NULL DEFAULT 25000
+            );
+            CREATE TABLE IF NOT EXISTS inventory_items (
+                character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                item_id TEXT NOT NULL,
+                label TEXT NOT NULL,
+                quantity INTEGER NOT NULL CHECK (quantity > 0),
+                weight_grams INTEGER NOT NULL CHECK (weight_grams >= 0),
+                PRIMARY KEY (character_id, item_id)
+            );
+            CREATE TABLE IF NOT EXISTS ledger (
+                id TEXT PRIMARY KEY,
+                from_character_id TEXT,
+                to_character_id TEXT,
+                amount INTEGER NOT NULL CHECK (amount > 0),
+                currency TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                timestamp_ms INTEGER NOT NULL
+            );
+            ",
+        )
+        .map_err(|e| DomainError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    fn row_to_character(row: &rusqlite::Row<'_>) -> rusqlite::Result<Character> {
+        let id_str: String = row.get(0)?;
+        let acc_str: String = row.get(1)?;
+        Ok(Character {
+            id: Uuid::parse_str(&id_str).unwrap_or_default(),
+            account_id: Uuid::parse_str(&acc_str).unwrap_or_default(),
+            first_name: row.get(2)?,
+            last_name: row.get(3)?,
+            cash: row.get(4)?,
+            bank: row.get(5)?,
+            job_id: row.get(6)?,
+            job_grade: row.get(7)?,
+            health: row.get(8)?,
+            armor: row.get(9)?,
+            transform: EntityTransform {
+                position: Vec3 {
+                    x: row.get(10)?,
+                    y: row.get(11)?,
+                    z: row.get(12)?,
+                },
+                velocity: Vec3::default(),
+                heading: row.get(13)?,
+                on_foot: true,
+                vehicle_id: None,
+            },
+        })
+    }
+
+    fn load_inventory_locked(
+        conn: &Connection,
+        character_id: Uuid,
+    ) -> Result<Inventory, DomainError> {
+        let max_weight_grams: u32 = conn
+            .query_row(
+                "SELECT max_weight_grams FROM characters WHERE id = ?1",
+                params![character_id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| DomainError::Storage(e.to_string()))?
+            .ok_or(DomainError::CharacterNotFound(character_id))?;
+
+        let mut stmt = conn
+            .prepare(
+                "SELECT item_id, label, quantity, weight_grams FROM inventory_items WHERE character_id = ?1 ORDER BY item_id",
+            )
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        let items = stmt
+            .query_map(params![character_id.to_string()], |r| {
+                Ok(InventoryItem {
+                    item_id: r.get(0)?,
+                    label: r.get(1)?,
+                    quantity: r.get(2)?,
+                    weight_grams: r.get(3)?,
+                })
+            })
+            .map_err(|e| DomainError::Storage(e.to_string()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+
+        Ok(Inventory {
+            max_weight_grams,
+            items,
+        })
+    }
+}
+
+impl StoragePort for SqliteStorage {
+    fn get_or_create_account(&self, username: &str, now_ms: i64) -> Result<Account, DomainError> {
+        let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        if let Some(acc) = conn
+            .query_row(
+                "SELECT id, username, created_at_ms FROM accounts WHERE username = ?1",
+                params![username],
+                |r| {
+                    let id_str: String = r.get(0)?;
+                    Ok(Account {
+                        id: Uuid::parse_str(&id_str).unwrap_or_default(),
+                        username: r.get(1)?,
+                        created_at_ms: r.get(2)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| DomainError::Storage(e.to_string()))?
+        {
+            return Ok(acc);
+        }
+
+        let acc = Account {
+            id: Uuid::new_v4(),
+            username: username.to_string(),
+            created_at_ms: now_ms,
+        };
+        conn.execute(
+            "INSERT INTO accounts (id, username, created_at_ms) VALUES (?1, ?2, ?3)",
+            params![acc.id.to_string(), &acc.username, acc.created_at_ms],
+        )
+        .map_err(|e| DomainError::Storage(e.to_string()))?;
+        Ok(acc)
+    }
+
+    fn list_characters(&self, account_id: Uuid) -> Result<Vec<Character>, DomainError> {
+        let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, account_id, first_name, last_name, cash, bank, job_id, job_grade, health, armor, pos_x, pos_y, pos_z, heading
+                 FROM characters WHERE account_id = ?1 ORDER BY first_name, last_name",
+            )
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![account_id.to_string()], Self::row_to_character)
+            .map_err(|e| DomainError::Storage(e.to_string()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        Ok(rows)
+    }
+
+    fn get_character(&self, character_id: Uuid) -> Result<Character, DomainError> {
+        let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        conn.query_row(
+            "SELECT id, account_id, first_name, last_name, cash, bank, job_id, job_grade, health, armor, pos_x, pos_y, pos_z, heading
+             FROM characters WHERE id = ?1",
+            params![character_id.to_string()],
+            Self::row_to_character,
+        )
+        .optional()
+        .map_err(|e| DomainError::Storage(e.to_string()))?
+        .ok_or(DomainError::CharacterNotFound(character_id))
+    }
+
+    fn create_character(&self, c: &Character) -> Result<(), DomainError> {
+        let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        conn.execute(
+            "INSERT INTO characters (id, account_id, first_name, last_name, cash, bank, job_id, job_grade, health, armor, pos_x, pos_y, pos_z, heading)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                c.id.to_string(),
+                c.account_id.to_string(),
+                &c.first_name,
+                &c.last_name,
+                c.cash,
+                c.bank,
+                &c.job_id,
+                c.job_grade,
+                c.health,
+                c.armor,
+                c.transform.position.x,
+                c.transform.position.y,
+                c.transform.position.z,
+                c.transform.heading,
+            ],
+        )
+        .map_err(|e| DomainError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    fn update_character_job(
+        &self,
+        character_id: Uuid,
+        job_id: &str,
+        job_grade: u16,
+    ) -> Result<Character, DomainError> {
+        {
+            let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+            let changed = conn
+                .execute(
+                    "UPDATE characters SET job_id = ?1, job_grade = ?2 WHERE id = ?3",
+                    params![job_id, job_grade, character_id.to_string()],
+                )
+                .map_err(|e| DomainError::Storage(e.to_string()))?;
+            if changed == 0 {
+                return Err(DomainError::CharacterNotFound(character_id));
+            }
+        }
+        self.get_character(character_id)
+    }
+
+    fn update_character_transform(
+        &self,
+        character_id: Uuid,
+        transform: EntityTransform,
+        health: u16,
+        armor: u16,
+    ) -> Result<(), DomainError> {
+        let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        let changed = conn
+            .execute(
+                "UPDATE characters SET pos_x = ?1, pos_y = ?2, pos_z = ?3, heading = ?4, health = ?5, armor = ?6 WHERE id = ?7",
+                params![
+                    transform.position.x,
+                    transform.position.y,
+                    transform.position.z,
+                    transform.heading,
+                    health,
+                    armor,
+                    character_id.to_string()
+                ],
+            )
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        if changed == 0 {
+            return Err(DomainError::CharacterNotFound(character_id));
+        }
+        Ok(())
+    }
+
+    fn transfer_currency(
+        &self,
+        from_id: Option<Uuid>,
+        to_id: Option<Uuid>,
+        amount: i64,
+        currency: CurrencyKind,
+        reason: &str,
+        now_ms: i64,
+    ) -> Result<LedgerEntry, DomainError> {
+        if amount <= 0 {
+            return Err(DomainError::Validation("transfer amount must be > 0".into()));
+        }
+        let col = match currency {
+            CurrencyKind::Cash => "cash",
+            CurrencyKind::Bank => "bank",
+        };
+        let mut conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+
+        if let Some(src) = from_id {
+            let available: i64 = tx
+                .query_row(
+                    &format!("SELECT {col} FROM characters WHERE id = ?1"),
+                    params![src.to_string()],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| DomainError::Storage(e.to_string()))?
+                .ok_or(DomainError::CharacterNotFound(src))?;
+
+            if available < amount {
+                return Err(DomainError::InsufficientFunds {
+                    required: amount,
+                    available,
+                });
+            }
+            tx.execute(
+                &format!("UPDATE characters SET {col} = {col} - ?1 WHERE id = ?2"),
+                params![amount, src.to_string()],
+            )
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        }
+
+        if let Some(dst) = to_id {
+            let changed = tx
+                .execute(
+                    &format!("UPDATE characters SET {col} = {col} + ?1 WHERE id = ?2"),
+                    params![amount, dst.to_string()],
+                )
+                .map_err(|e| DomainError::Storage(e.to_string()))?;
+            if changed == 0 {
+                return Err(DomainError::CharacterNotFound(dst));
+            }
+        }
+
+        let entry = LedgerEntry {
+            id: Uuid::new_v4(),
+            from_character_id: from_id,
+            to_character_id: to_id,
+            amount,
+            currency,
+            reason: reason.to_string(),
+            timestamp_ms: now_ms,
+        };
+        tx.execute(
+            "INSERT INTO ledger (id, from_character_id, to_character_id, amount, currency, reason, timestamp_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                entry.id.to_string(),
+                entry.from_character_id.map(|u| u.to_string()),
+                entry.to_character_id.map(|u| u.to_string()),
+                entry.amount,
+                col,
+                &entry.reason,
+                entry.timestamp_ms,
+            ],
+        )
+        .map_err(|e| DomainError::Storage(e.to_string()))?;
+
+        tx.commit().map_err(|e| DomainError::Storage(e.to_string()))?;
+        Ok(entry)
+    }
+
+    fn get_inventory(&self, character_id: Uuid) -> Result<Inventory, DomainError> {
+        let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        Self::load_inventory_locked(&conn, character_id)
+    }
+
+    fn upsert_inventory_item(
+        &self,
+        character_id: Uuid,
+        item: &InventoryItem,
+    ) -> Result<Inventory, DomainError> {
+        if item.quantity == 0 {
+            return Err(DomainError::Validation("item quantity must be > 0".into()));
+        }
+        let mut conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+
+        let inv = Self::load_inventory_locked(&tx, character_id)?;
+        let added_weight = item.weight_grams.saturating_mul(item.quantity);
+        let attempted = inv.total_weight_grams().saturating_add(added_weight);
+        if attempted > inv.max_weight_grams {
+            return Err(DomainError::InventoryFull {
+                max_grams: inv.max_weight_grams,
+                attempted_grams: attempted,
+            });
+        }
+
+        tx.execute(
+            "INSERT INTO inventory_items (character_id, item_id, label, quantity, weight_grams)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(character_id, item_id) DO UPDATE SET quantity = quantity + excluded.quantity",
+            params![
+                character_id.to_string(),
+                &item.item_id,
+                &item.label,
+                item.quantity,
+                item.weight_grams,
+            ],
+        )
+        .map_err(|e| DomainError::Storage(e.to_string()))?;
+
+        let updated = Self::load_inventory_locked(&tx, character_id)?;
+        tx.commit().map_err(|e| DomainError::Storage(e.to_string()))?;
+        Ok(updated)
+    }
+
+    fn remove_inventory_item(
+        &self,
+        character_id: Uuid,
+        item_id: &str,
+        quantity: u32,
+    ) -> Result<Inventory, DomainError> {
+        if quantity == 0 {
+            return Err(DomainError::Validation("remove quantity must be > 0".into()));
+        }
+        let mut conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+
+        let current_qty: Option<u32> = tx
+            .query_row(
+                "SELECT quantity FROM inventory_items WHERE character_id = ?1 AND item_id = ?2",
+                params![character_id.to_string(), item_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+
+        let current = current_qty.ok_or_else(|| DomainError::InsufficientItem(item_id.into()))?;
+        if current < quantity {
+            return Err(DomainError::InsufficientItem(item_id.into()));
+        }
+
+        if current == quantity {
+            tx.execute(
+                "DELETE FROM inventory_items WHERE character_id = ?1 AND item_id = ?2",
+                params![character_id.to_string(), item_id],
+            )
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        } else {
+            tx.execute(
+                "UPDATE inventory_items SET quantity = quantity - ?1 WHERE character_id = ?2 AND item_id = ?3",
+                params![quantity, character_id.to_string(), item_id],
+            )
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        }
+
+        let updated = Self::load_inventory_locked(&tx, character_id)?;
+        tx.commit().map_err(|e| DomainError::Storage(e.to_string()))?;
+        Ok(updated)
+    }
+}

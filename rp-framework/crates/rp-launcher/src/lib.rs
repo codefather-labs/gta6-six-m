@@ -1,0 +1,56 @@
+pub mod nui_host;
+pub mod vodka;
+
+pub use nui_host::{spawn_nui_host, LauncherConfigResponse, NuiHostConfig, RunningNuiHost};
+pub use vodka::{
+    build_launch_plan, detect_vodka_install, sha256_hex, stage_asi_adapter, DetectedInstall,
+    LaunchPlan, RunnerVariant, StagedAdapter,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn sha256_matches_nist_abc_vector() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn detects_real_workspace_vodka_install_stages_asi_and_builds_launch_plan() {
+        let root = PathBuf::from(r"D:\gta6\Grand Theft Auto VI");
+        let install = detect_vodka_install(&root);
+        assert!(install.game_exe.is_some(), "expected Game/game_scarlett_master.exe");
+        assert!(install.vodka_exe.is_some(), "expected VodkaLauncher/vodka.exe");
+
+        let tmp_dir = std::env::temp_dir().join(format!("6m-stage-test-{}", std::process::id()));
+        let src_dummy = tmp_dir.join("dummy.dll");
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        std::fs::write(&src_dummy, b"MZ-6M-TEST-PAYLOAD").unwrap();
+        let staged = stage_asi_adapter(&src_dummy, tmp_dir.join("mods")).expect("stage adapter");
+        assert!(staged.staged_asi_path.exists());
+        assert_eq!(staged.sha256_hex, sha256_hex(b"MZ-6M-TEST-PAYLOAD"));
+
+        let plan = build_launch_plan(
+            &install,
+            RunnerVariant::Vodka,
+            &staged.staging_dir,
+            "ws://127.0.0.1:7777/ws",
+            "127.0.0.1:7780",
+        )
+        .expect("build launch plan");
+
+        assert_eq!(plan.env.get("LARP_NO_MODS").map(String::as_str), Some("0"));
+        assert_eq!(plan.env.get("LARP_MODS_DIR_ONLY").map(String::as_str), Some("1"));
+        assert_eq!(plan.env.get("RP_VODKA_AUTOSTART").map(String::as_str), Some("1"));
+        assert!(plan.env.contains_key("LARP_MODS_DIR"));
+        assert_eq!(plan.args[0], "run");
+        assert_eq!(plan.args[2], "--execute");
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+}

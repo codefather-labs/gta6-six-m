@@ -1,0 +1,12 @@
+# Constraints
+
+Rules, limits and constants. Sections are numbered by tens, so each can grow.
+
+## Architecture & Stack
+
+| Id | Constraint |
+|---|---|
+| **CON-1** | **Hexagonal game-independent RP core with swappable game adapter.** The RP server and domain (`rp-domain`, `rp-server`, `rp-protocol`) MUST have zero coupling to GTA VI build specifics; all Xbox Series/Scarlett + VODKA integration lives inside `rp-adapter-vodka` so a future official PC release only swaps the adapter (`rp-adapter-pc`). |
+| **CON-2** | **Rust backend & server stack.** The authoritative RP server (`rp-server`), domain (`rp-domain` + SQLite), shared wire protocol (`rp-protocol`), launcher/host (`rp-launcher`), and client runtime (`rp-client-core`, `rp-adapter-*`) are implemented in Rust inside `rp-framework/`, leaving original game and launcher files untouched. |
+| **CON-3** | **Client logic strictly in Rust; presentation-only NUI overlays.** All client-side logic (networking, entity sync/interpolation, local state, resource hooks, `GameBackend` calls) MUST execute in Rust (`rp-client-core` / `rp-adapter-vodka`), never in Node.js. Node.js/TypeScript is strictly build-time tooling for the FiveM-style HTML/CSS/TS NUI overlay (`rp-nui-ui`) rendered via WebView2/browser over local WebSocket IPC. |
+| **CON-4** | **6M is a gamemode-agnostic multiplayer framework; ambient world stays alive by default.** RP is only the first gamemode built on top of 6M — core networking, entity sync, resources, launcher, and `GameBackend` MUST support any server type (RP, freeroam, racing, DM, etc.). Default world policy keeps full single-player ambient life active (peds, traffic, aircraft/helicopters = `1.0`), suppressing ONLY story missions, mission triggers, and intro cutscenes. |
