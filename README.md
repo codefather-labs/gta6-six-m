@@ -7,9 +7,9 @@
 **A clean, Hexagonal-architecture, FiveM-inspired multiplayer framework built in Rust + presentation-only TypeScript NUI.**  
 *Build Roleplay, Freeroam, Racing, Deathmatch, or any custom gamemode — completely decoupled from GTA VI build specifics.*
 
-[![CI](https://github.com/codefather-labs/gta6-rp-server-framework/actions/workflows/ci.yml/badge.svg)](https://github.com/codefather-labs/gta6-rp-server-framework/actions/workflows/ci.yml)
-[![Rust](https://img.shields.io/badge/Rust-2021%20Workspace-orange?logo=rust)](rp-framework/Cargo.toml)
-[![TypeScript](https://img.shields.io/badge/NUI-TypeScript%20%2B%20Vite-3178C6?logo=typescript)](rp-framework/rp-nui-ui/package.json)
+[![CI](https://github.com/codefather-labs/gta6-six-m/actions/workflows/ci.yml/badge.svg)](https://github.com/codefather-labs/gta6-six-m/actions/workflows/ci.yml)
+[![Rust](https://img.shields.io/badge/Rust-2021%20Workspace-orange?logo=rust)](framework/Cargo.toml)
+[![TypeScript](https://img.shields.io/badge/NUI-TypeScript%20%2B%20Vite-3178C6?logo=typescript)](framework/nui-ui/package.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-38E8FF.svg)](LICENSE)
 [![Architecture](https://img.shields.io/badge/Architecture-Hexagonal%20%2F%20Swappable%20Adapter-FF5EBC)](docs/ARCHITECTURE.md)
 
@@ -55,14 +55,14 @@ flowchart LR
 
 | Crate / Package | Role | Game Coupling |
 | --- | --- | --- |
-| [`rp-protocol`](rp-framework/crates/rp-protocol) | Versioned wire protocol (`RP6V` v1, JSON + MsgPack framing) & `NuiEnvelope` IPC types | None |
-| [`rp-domain`](rp-framework/crates/rp-domain) | Pure Hexagonal domain core (Accounts, Characters, atomic SQLite Economy/Ledger, Inventory, SpatialGrid, RP Commands, `ResourceBus`) | None |
-| [`rp-server`](rp-framework/crates/rp-server) | Authoritative async Tokio/Axum WebSocket server, 20 Hz spatial snapshots, HTTP status API, env-gated Debug Router | None |
-| [`rp-client-core`](rp-framework/crates/rp-client-core) | Game-agnostic Rust client backend, `GameBackend` trait, entity interpolation, local `/nui` WebSocket IPC | None |
-| [`rp-adapter-mock`](rp-framework/crates/rp-adapter-mock) | Headless `GameBackend` + runnable `rp-bot` CLI spawner (orbiting test bots around spawn) | None |
-| [`rp-launcher`](rp-framework/crates/rp-launcher) | `6m-launcher` — VODKA / VodkaRdna auto-detection, isolated SHA-256 `.asi` staging (`LARP_MODS_DIR_ONLY=1`), NUI static host, `--dev-slice` | Launcher paths only |
-| [`rp-adapter-vodka`](rp-framework/crates/rp-adapter-vodka) | Windows x64 `.dll`/`.asi` mod (`ScarlettDriver`, `BuildFingerprintGuard`, SEH Circuit Breaker, coalesced `Tokio -> GameTick` queue, AOB scanner) | Isolated in `signatures/` |
-| [`rp-nui-ui`](rp-framework/rp-nui-ui) | Presentation-only FiveM-style NUI overlay (RP HUD, color-coded RP chat, Character Select, Inventory, IPC Debug) | None |
+| [`rp-protocol`](framework/crates/rp-protocol) | Versioned wire protocol (`RP6V` v1, JSON + MsgPack framing) & `NuiEnvelope` IPC types | None |
+| [`examples/rp` (`rp-domain`)](examples/rp) | Reference Roleplay gamemode domain (Accounts, Characters, atomic SQLite Economy/Ledger, Inventory, SpatialGrid, RP Commands, `ResourceBus`) | None |
+| [`rp-server`](framework/crates/rp-server) | Authoritative async Tokio/Axum WebSocket server, 20 Hz spatial snapshots, 3-tier `AmbientSyncMode`, HTTP status API, env-gated Debug Router | None |
+| [`rp-client-core`](framework/crates/rp-client-core) | Game-agnostic Rust client backend, `GameBackend` trait, entity interpolation, local `/nui` WebSocket IPC | None |
+| [`rp-adapter-mock`](framework/crates/rp-adapter-mock) | Headless `GameBackend` + runnable `rp-bot` CLI spawner (orbiting test bots around spawn) | None |
+| [`rp-launcher`](framework/crates/rp-launcher) | `6m-launcher` — VODKA / VodkaRdna auto-detection, isolated SHA-256 `.asi` staging (`LARP_MODS_DIR_ONLY=1`), NUI static host, `--dev-slice` | Launcher paths only |
+| [`rp-adapter-vodka`](framework/crates/rp-adapter-vodka) | Windows x64 `.dll`/`.asi` mod (`DirectScarlettDriver`, RAGE 9 `NativeContext`, x64 trampoline detour `@ 0x03DE2550`, `BuildFingerprintGuard`, SEH Circuit Breaker) | Isolated in `signatures/` |
+| [`nui-ui`](framework/nui-ui) | Presentation-only FiveM-style NUI overlay (RP HUD, color-coded RP chat, Character Select, Inventory, IPC Debug) | None |
 
 ---
 
@@ -71,10 +71,10 @@ flowchart LR
 ### 1. Run All Headless Tests (No GTA VI Required)
 
 ```powershell
-cd rp-framework
+cd framework
 cargo test -p rp-protocol -p rp-domain -p rp-server -p rp-client-core -p rp-adapter-mock
 
-cd rp-nui-ui
+cd nui-ui
 npm ci
 npm run typecheck
 npm test
@@ -84,7 +84,7 @@ npm run build
 ### 2. Build the Release VODKA `.asi` Adapter
 
 ```powershell
-cd rp-framework
+cd framework
 cargo build --release -p rp-adapter-vodka
 Copy-Item target\release\rp_adapter_vodka.dll target\release\rp_adapter_vodka.asi -Force
 ```
@@ -92,11 +92,11 @@ Copy-Item target\release\rp_adapter_vodka.dll target\release\rp_adapter_vodka.as
 ### 3. Launch Vertical Slice #1 (Server + 3 Orbiting Bots + NUI Host + VODKA Staging)
 
 ```powershell
-cd rp-framework
+cd framework
 # Dry run (server + 3 bots + NUI host at http://127.0.0.1:7790/ + stages .asi)
 cargo run -p rp-launcher --bin 6m-launcher -- --dev-slice
 
-# Direct launch into GTA VI via VODKA (add --rdna for AMD Radeon)
+# Direct launch into GTA VI via VODKA (add --rdna for AMD Radeon, --sync-mode local|hybrid|onesync)
 cargo run -p rp-launcher --bin 6m-launcher -- --dev-slice --launch-vodka
 ```
 

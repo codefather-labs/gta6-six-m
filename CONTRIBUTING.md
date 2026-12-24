@@ -15,11 +15,11 @@ Before opening a pull request, review [docs/spec/constraints.md](docs/spec/const
 
 ```powershell
 # Run Rust workspace tests (headless, no GTA VI required)
-cd rp-framework
+cd framework
 cargo test -p rp-protocol -p rp-domain -p rp-server -p rp-client-core -p rp-adapter-mock
 
 # Typecheck, test, and build the presentation-only NUI overlay
-cd rp-nui-ui
+cd nui-ui
 npm ci
 npm run typecheck
 npm test

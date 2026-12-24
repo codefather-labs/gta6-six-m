@@ -8,33 +8,35 @@ on:
 
 jobs:
   rust-core:
-    name: Rust Core & Server Tests
+    name: Rust Core & Example Server Tests
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: rp-framework
+        working-directory: framework
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: rp-framework -> target
-      - name: Test game-agnostic crates
-        run: cargo test -p rp-protocol -p rp-domain -p rp-server -p rp-client-core -p rp-adapter-mock
+          workspaces: framework -> target
+      - name: Test game-agnostic framework crates
+        run: cargo test -p rp-protocol -p rp-server -p rp-client-core -p rp-adapter-mock
+      - name: Test examples/rp gamemode crate
+        run: cargo test --manifest-path ../examples/rp/Cargo.toml
 
   nui-frontend:
     name: NUI Overlay (TypeScript / Vite)
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: rp-framework/rp-nui-ui
+        working-directory: framework/nui-ui
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: rp-framework/rp-nui-ui/package-lock.json
+          cache-dependency-path: framework/nui-ui/package-lock.json
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
@@ -45,13 +47,13 @@ jobs:
     runs-on: windows-latest
     defaults:
       run:
-        working-directory: rp-framework
+        working-directory: framework
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: rp-framework -> target
+          workspaces: framework -> target
       - name: Build release cdylib
         run: cargo build --release -p rp-adapter-vodka
       - name: Run adapter unit tests

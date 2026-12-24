@@ -1,0 +1,737 @@
+use crate::config::ServerConfig;
+use crate::debug_router::{debug_routes, DebugGate};
+use axum::{
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        State,
+    },
+    response::IntoResponse,
+    routing::get,
+    Json, Router,
+};
+use chrono::Utc;
+use futures_util::{SinkExt, StreamExt};
+use rp_domain::{
+    parse_chat_input, CurrencyKind, ParsedChatInput, RpDomainService, SqliteStorage, StoragePort,
+};
+use rp_protocol::{
+    decode_frame, encode_frame, negotiate_version, ChatChannel, ChatMessage, ClientMessage,
+    EntityTransform, FrameCodec, RemoteEntityState, ServerMessage, WorldSnapshot, PROTOCOL_VERSION,
+};
+use serde::Serialize;
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Arc, RwLock,
+};
+use tokio::net::TcpListener;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use tracing::{info, warn};
+use uuid::Uuid;
+
+#[derive(Debug, Clone)]
+pub struct ConnectedSession {
+    pub session_id: Uuid,
+    pub account_id: Option<Uuid>,
+    pub character_id: Option<Uuid>,
+    pub display_name: Option<String>,
+    pub transform: EntityTransform,
+    pub health: u16,
+    pub armor: u16,
+    pub tx: mpsc::UnboundedSender<ServerMessage>,
+}
+
+pub struct RpServerState<S: StoragePort = SqliteStorage> {
+    pub config: ServerConfig,
+    pub domain: Arc<RpDomainService<S>>,
+    pub sessions: RwLock<HashMap<Uuid, ConnectedSession>>,
+    pub tick_counter: AtomicU64,
+    pub debug_gate: Arc<DebugGate>,
+    tick_cb_sent: AtomicBool,
+    sync_cb_sent: AtomicBool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ServerStatusResponse {
+    pub server_name: String,
+    pub protocol_version: u16,
+    pub tick_rate_hz: u16,
+    pub ambient_sync_mode: rp_protocol::AmbientSyncMode,
+    pub tick_count: u64,
+    pub connected_sessions: usize,
+    pub active_characters: usize,
+}
+
+impl<S: StoragePort + 'static> RpServerState<S> {
+    pub fn new(config: ServerConfig, domain: Arc<RpDomainService<S>>) -> Arc<Self> {
+        let debug_gate = Arc::new(DebugGate::new(
+            config.debug_mode,
+            config.step_debug,
+            config.debug_token.clone(),
+            config.callback_url.clone(),
+        ));
+        Arc::new(Self {
+            config,
+            domain,
+            sessions: RwLock::new(HashMap::new()),
+            tick_counter: AtomicU64::new(0),
+            debug_gate,
+            tick_cb_sent: AtomicBool::new(false),
+            sync_cb_sent: AtomicBool::new(false),
+        })
+    }
+
+    pub fn status_snapshot(&self) -> ServerStatusResponse {
+        let sessions = self.sessions.read().unwrap();
+        let active_characters = sessions.values().filter(|s| s.character_id.is_some()).count();
+        ServerStatusResponse {
+            server_name: self.config.server_name.clone(),
+            protocol_version: PROTOCOL_VERSION,
+            tick_rate_hz: self.config.tick_rate_hz,
+            ambient_sync_mode: self.config.ambient_sync_mode,
+            tick_count: self.tick_counter.load(Ordering::Relaxed),
+            connected_sessions: sessions.len(),
+            active_characters,
+        }
+    }
+
+    /// Executes one authoritative server tick: builds spatially filtered WorldSnapshots
+    /// for every active character and pushes them to each session channel.
+    pub fn run_tick(&self) -> (u64, usize) {
+        let tick = self.tick_counter.fetch_add(1, Ordering::SeqCst) + 1;
+        let now_ms = Utc::now().timestamp_millis();
+
+        let sessions = self.sessions.read().unwrap();
+        let mut by_char: HashMap<Uuid, &ConnectedSession> = HashMap::new();
+        for s in sessions.values() {
+            if let Some(cid) = s.character_id {
+                by_char.insert(cid, s);
+            }
+        }
+
+        let mut synced_recipients = 0usize;
+        for (cid, sess) in &by_char {
+            let nearby_ids = self
+                .domain
+                .query_nearby_entities(sess.transform.position, 1);
+            let mut entities = Vec::new();
+            for nid in nearby_ids {
+                if nid == *cid {
+                    continue;
+                }
+                if let Some(other) = by_char.get(&nid) {
+                    entities.push(RemoteEntityState {
+                        entity_id: nid,
+                        display_name: other
+                            .display_name
+                            .clone()
+                            .unwrap_or_else(|| "Unknown".into()),
+                        transform: other.transform,
+                        health: other.health,
+                        armor: other.armor,
+                    });
+                }
+            }
+            if !entities.is_empty() {
+                synced_recipients += 1;
+            }
+            let _ = sess.tx.send(ServerMessage::WorldSnapshot(WorldSnapshot {
+                tick,
+                server_time_ms: now_ms,
+                entities,
+            }));
+        }
+        (tick, synced_recipients)
+    }
+
+    pub fn broadcast_chat(&self, msg: ChatMessage, nearby_only: Option<rp_protocol::Vec3>) {
+        let sessions = self.sessions.read().unwrap();
+        let allowed: Option<std::collections::HashSet<Uuid>> = nearby_only.map(|pos| {
+            self.domain
+                .query_nearby_entities(pos, 1)
+                .into_iter()
+                .collect()
+        });
+        for s in sessions.values() {
+            if let Some(ref set) = allowed {
+                if let Some(cid) = s.character_id {
+                    if !set.contains(&cid) {
+                        continue;
+                    }
+                } else {
+                    continue;
+                }
+            }
+            let _ = s.tx.send(ServerMessage::ChatBroadcast(msg.clone()));
+        }
+    }
+
+    fn find_online_character_by_name(&self, name_query: &str) -> Option<(Uuid, Uuid)> {
+        let q = name_query.to_ascii_lowercase();
+        let sessions = self.sessions.read().unwrap();
+        for s in sessions.values() {
+            if let (Some(cid), Some(name)) = (s.character_id, s.display_name.as_ref()) {
+                let lower = name.to_ascii_lowercase();
+                if lower == q || lower.starts_with(&q) {
+                    return Some((s.session_id, cid));
+                }
+            }
+        }
+        None
+    }
+
+    pub fn handle_client_message(&self, session_id: Uuid, msg: ClientMessage) {
+        let tx = {
+            let sessions = self.sessions.read().unwrap();
+            match sessions.get(&session_id) {
+                Some(s) => s.tx.clone(),
+                None => return,
+            }
+        };
+
+        match msg {
+            ClientMessage::Hello {
+                protocol_version,
+                adapter_name,
+                build_tag,
+            } => match negotiate_version(protocol_version, PROTOCOL_VERSION) {
+                Ok(v) => {
+                    info!(%session_id, %adapter_name, %build_tag, "client hello accepted");
+                    let _ = tx.send(ServerMessage::Welcome {
+                        protocol_version: v,
+                        server_name: self.config.server_name.clone(),
+                        tick_rate_hz: self.config.tick_rate_hz,
+                        ambient_sync_mode: self.config.ambient_sync_mode,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(ServerMessage::Error {
+                        code: "PROTOCOL_MISMATCH".into(),
+                        message: e.to_string(),
+                    });
+                }
+            },
+            ClientMessage::Authenticate { username, token } => {
+                if token.trim().is_empty() {
+                    let _ = tx.send(ServerMessage::AuthResult {
+                        ok: false,
+                        account_id: None,
+                        characters: vec![],
+                        error: Some("authentication token required".into()),
+                    });
+                    return;
+                }
+                match self.domain.authenticate_or_register(&username) {
+                    Ok(acc) => {
+                        let chars = self
+                            .domain
+                            .list_characters(acc.id)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|c| c.to_dto())
+                            .collect();
+                        if let Some(s) = self.sessions.write().unwrap().get_mut(&session_id) {
+                            s.account_id = Some(acc.id);
+                        }
+                        let _ = tx.send(ServerMessage::AuthResult {
+                            ok: true,
+                            account_id: Some(acc.id),
+                            characters: chars,
+                            error: None,
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(ServerMessage::AuthResult {
+                            ok: false,
+                            account_id: None,
+                            characters: vec![],
+                            error: Some(e.to_string()),
+                        });
+                    }
+                }
+            }
+            ClientMessage::CreateCharacter {
+                first_name,
+                last_name,
+            } => {
+                let account_id = self
+                    .sessions
+                    .read()
+                    .unwrap()
+                    .get(&session_id)
+                    .and_then(|s| s.account_id);
+                let Some(acc_id) = account_id else {
+                    let _ = tx.send(ServerMessage::Error {
+                        code: "UNAUTHENTICATED".into(),
+                        message: "authenticate first".into(),
+                    });
+                    return;
+                };
+                match self.domain.create_character(acc_id, &first_name, &last_name) {
+                    Ok(_c) => {
+                        let chars = self
+                            .domain
+                            .list_characters(acc_id)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|c| c.to_dto())
+                            .collect();
+                        let _ = tx.send(ServerMessage::AuthResult {
+                            ok: true,
+                            account_id: Some(acc_id),
+                            characters: chars,
+                            error: None,
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(ServerMessage::Error {
+                            code: "CREATE_CHARACTER_FAILED".into(),
+                            message: e.to_string(),
+                        });
+                    }
+                }
+            }
+            ClientMessage::SelectCharacter { character_id } => {
+                let account_id = self
+                    .sessions
+                    .read()
+                    .unwrap()
+                    .get(&session_id)
+                    .and_then(|s| s.account_id);
+                let Some(acc_id) = account_id else {
+                    let _ = tx.send(ServerMessage::Error {
+                        code: "UNAUTHENTICATED".into(),
+                        message: "authenticate first".into(),
+                    });
+                    return;
+                };
+                match self.domain.get_character(character_id) {
+                    Ok(c) if c.account_id == acc_id => {
+                        let inv = self.domain.get_inventory(c.id).unwrap_or(rp_domain::Inventory {
+                            max_weight_grams: 25_000,
+                            items: vec![],
+                        });
+                        let _ = self.domain.update_spatial_position(
+                            c.id,
+                            c.transform,
+                            c.health,
+                            c.armor,
+                            false,
+                        );
+                        if let Some(s) = self.sessions.write().unwrap().get_mut(&session_id) {
+                            s.character_id = Some(c.id);
+                            s.display_name = Some(c.full_name());
+                            s.transform = c.transform;
+                            s.health = c.health;
+                            s.armor = c.armor;
+                        }
+                        let _ = tx.send(ServerMessage::CharacterSelected {
+                            character: c.to_dto(),
+                            inventory: inv.to_dto(),
+                        });
+                    }
+                    Ok(_) => {
+                        let _ = tx.send(ServerMessage::Error {
+                            code: "FORBIDDEN".into(),
+                            message: "character belongs to another account".into(),
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(ServerMessage::Error {
+                            code: "CHARACTER_NOT_FOUND".into(),
+                            message: e.to_string(),
+                        });
+                    }
+                }
+            }
+            ClientMessage::UpdateTransform {
+                transform,
+                health,
+                armor,
+            } => {
+                let cid = {
+                    let mut sessions = self.sessions.write().unwrap();
+                    if let Some(s) = sessions.get_mut(&session_id) {
+                        s.transform = transform;
+                        s.health = health;
+                        s.armor = armor;
+                        s.character_id
+                    } else {
+                        None
+                    }
+                };
+                if let Some(cid) = cid {
+                    let _ = self
+                        .domain
+                        .update_spatial_position(cid, transform, health, armor, false);
+                }
+            }
+            ClientMessage::SendChat { text } => {
+                let (cid, sender_name, pos) = {
+                    let sessions = self.sessions.read().unwrap();
+                    match sessions.get(&session_id) {
+                        Some(s) if s.character_id.is_some() => (
+                            s.character_id.unwrap(),
+                            s.display_name.clone().unwrap_or_else(|| "Player".into()),
+                            s.transform.position,
+                        ),
+                        _ => {
+                            let _ = tx.send(ServerMessage::Error {
+                                code: "NO_CHARACTER".into(),
+                                message: "select a character first".into(),
+                            });
+                            return;
+                        }
+                    }
+                };
+                let now_ms = Utc::now().timestamp_millis();
+                match parse_chat_input(&text) {
+                    Ok(ParsedChatInput::LocalSpeech(msg)) => {
+                        self.broadcast_chat(
+                            ChatMessage {
+                                channel: ChatChannel::Local,
+                                sender_name,
+                                sender_character_id: Some(cid),
+                                text: msg,
+                                timestamp_ms: now_ms,
+                            },
+                            Some(pos),
+                        );
+                    }
+                    Ok(ParsedChatInput::Me(action)) => {
+                        self.broadcast_chat(
+                            ChatMessage {
+                                channel: ChatChannel::Me,
+                                sender_name,
+                                sender_character_id: Some(cid),
+                                text: action,
+                                timestamp_ms: now_ms,
+                            },
+                            Some(pos),
+                        );
+                    }
+                    Ok(ParsedChatInput::Do(desc)) => {
+                        self.broadcast_chat(
+                            ChatMessage {
+                                channel: ChatChannel::Do,
+                                sender_name,
+                                sender_character_id: Some(cid),
+                                text: desc,
+                                timestamp_ms: now_ms,
+                            },
+                            Some(pos),
+                        );
+                    }
+                    Ok(ParsedChatInput::Ooc(msg)) => {
+                        self.broadcast_chat(
+                            ChatMessage {
+                                channel: ChatChannel::Ooc,
+                                sender_name,
+                                sender_character_id: Some(cid),
+                                text: msg,
+                                timestamp_ms: now_ms,
+                            },
+                            None,
+                        );
+                    }
+                    Ok(ParsedChatInput::Pm { target_name, text }) => {
+                        if let Some((target_sid, _)) = self.find_online_character_by_name(&target_name) {
+                            let pm = ChatMessage {
+                                channel: ChatChannel::Private,
+                                sender_name,
+                                sender_character_id: Some(cid),
+                                text,
+                                timestamp_ms: now_ms,
+                            };
+                            let _ = tx.send(ServerMessage::ChatBroadcast(pm.clone()));
+                            if let Some(target_sess) = self.sessions.read().unwrap().get(&target_sid) {
+                                let _ = target_sess.tx.send(ServerMessage::ChatBroadcast(pm));
+                            }
+                        } else {
+                            let _ = tx.send(ServerMessage::Error {
+                                code: "TARGET_NOT_FOUND".into(),
+                                message: format!("player '{target_name}' is not online"),
+                            });
+                        }
+                    }
+                    Ok(ParsedChatInput::Pay { target_name, amount }) => {
+                        if let Some((target_sid, target_cid)) =
+                            self.find_online_character_by_name(&target_name)
+                        {
+                            match self.domain.transfer_currency(
+                                cid,
+                                target_cid,
+                                amount,
+                                CurrencyKind::Cash,
+                                "command:/pay",
+                            ) {
+                                Ok(_) => {
+                                    if let Ok(c) = self.domain.get_character(cid) {
+                                        let inv = self.domain.get_inventory(cid).unwrap();
+                                        let _ = tx.send(ServerMessage::CharacterUpdated {
+                                            character: c.to_dto(),
+                                            inventory: inv.to_dto(),
+                                        });
+                                    }
+                                    if let Ok(tc) = self.domain.get_character(target_cid) {
+                                        let tinv = self.domain.get_inventory(target_cid).unwrap();
+                                        if let Some(ts) = self.sessions.read().unwrap().get(&target_sid) {
+                                            let _ = ts.tx.send(ServerMessage::CharacterUpdated {
+                                                character: tc.to_dto(),
+                                                inventory: tinv.to_dto(),
+                                            });
+                                        }
+                                    }
+                                    self.broadcast_chat(
+                                        ChatMessage {
+                                            channel: ChatChannel::System,
+                                            sender_name: "System".into(),
+                                            sender_character_id: None,
+                                            text: format!("{sender_name} paid ${amount} to {target_name}"),
+                                            timestamp_ms: now_ms,
+                                        },
+                                        Some(pos),
+                                    );
+                                }
+                                Err(e) => {
+                                    let _ = tx.send(ServerMessage::Error {
+                                        code: "PAY_FAILED".into(),
+                                        message: e.to_string(),
+                                    });
+                                }
+                            }
+                        } else {
+                            let _ = tx.send(ServerMessage::Error {
+                                code: "TARGET_NOT_FOUND".into(),
+                                message: format!("player '{target_name}' is not online"),
+                            });
+                        }
+                    }
+                    Ok(ParsedChatInput::SetJob {
+                        target_name,
+                        job_id,
+                        grade,
+                    }) => {
+                        if let Some((target_sid, target_cid)) =
+                            self.find_online_character_by_name(&target_name)
+                        {
+                            match self.domain.set_job(target_cid, &job_id, grade) {
+                                Ok(updated) => {
+                                    let inv = self.domain.get_inventory(target_cid).unwrap();
+                                    if let Some(ts) = self.sessions.read().unwrap().get(&target_sid) {
+                                        let _ = ts.tx.send(ServerMessage::CharacterUpdated {
+                                            character: updated.to_dto(),
+                                            inventory: inv.to_dto(),
+                                        });
+                                    }
+                                }
+                                Err(e) => {
+                                    let _ = tx.send(ServerMessage::Error {
+                                        code: "SETJOB_FAILED".into(),
+                                        message: e.to_string(),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        let _ = tx.send(ServerMessage::Error {
+                            code: "INVALID_COMMAND".into(),
+                            message: e.to_string(),
+                        });
+                    }
+                }
+            }
+            ClientMessage::ResourceEvent {
+                resource,
+                event,
+                payload,
+            } => {
+                // Echo/dispatch to online sessions (FiveM TriggerServerEvent -> client broadcast)
+                let sessions = self.sessions.read().unwrap();
+                for s in sessions.values() {
+                    let _ = s.tx.send(ServerMessage::ResourceEvent {
+                        resource: resource.clone(),
+                        event: event.clone(),
+                        payload: payload.clone(),
+                    });
+                }
+            }
+            ClientMessage::Ping { nonce } => {
+                let _ = tx.send(ServerMessage::Pong {
+                    nonce,
+                    server_time_ms: Utc::now().timestamp_millis(),
+                });
+            }
+        }
+    }
+}
+
+async fn handle_health() -> &'static str {
+    "ok"
+}
+
+async fn handle_status<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+) -> Json<ServerStatusResponse> {
+    Json(state.status_snapshot())
+}
+
+async fn handle_ws_upgrade<S: StoragePort + 'static>(
+    ws: WebSocketUpgrade,
+    State(state): State<Arc<RpServerState<S>>>,
+) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| handle_ws_connection(socket, state))
+}
+
+async fn handle_ws_connection<S: StoragePort + 'static>(
+    socket: WebSocket,
+    state: Arc<RpServerState<S>>,
+) {
+    let session_id = Uuid::new_v4();
+    let (tx, mut rx) = mpsc::unbounded_channel::<ServerMessage>();
+
+    {
+        let mut sessions = state.sessions.write().unwrap();
+        sessions.insert(
+            session_id,
+            ConnectedSession {
+                session_id,
+                account_id: None,
+                character_id: None,
+                display_name: None,
+                transform: EntityTransform::default(),
+                health: 100,
+                armor: 0,
+                tx,
+            },
+        );
+    }
+
+    let (mut ws_tx, mut ws_rx) = socket.split();
+    let send_task = tokio::spawn(async move {
+        while let Some(msg) = rx.recv().await {
+            if let Ok(json) = serde_json::to_string(&msg) {
+                if ws_tx.send(Message::Text(json.into())).await.is_err() {
+                    break;
+                }
+            }
+        }
+    });
+
+    while let Some(Ok(frame)) = ws_rx.next().await {
+        match frame {
+            Message::Text(txt) => match serde_json::from_str::<ClientMessage>(&txt) {
+                Ok(msg) => state.handle_client_message(session_id, msg),
+                Err(e) => warn!(%session_id, "invalid json client message: {e}"),
+            },
+            Message::Binary(bin) => match decode_frame::<ClientMessage>(&bin) {
+                Ok((_, _, msg)) => state.handle_client_message(session_id, msg),
+                Err(e) => warn!(%session_id, "invalid binary client frame: {e}"),
+            },
+            Message::Close(_) => break,
+            _ => {}
+        }
+    }
+
+    send_task.abort();
+    let removed = state.sessions.write().unwrap().remove(&session_id);
+    if let Some(s) = removed {
+        if let Some(cid) = s.character_id {
+            state.domain.remove_from_spatial(cid);
+        }
+    }
+}
+
+pub fn build_router<S: StoragePort + 'static>(state: Arc<RpServerState<S>>) -> Router {
+    let mut app = Router::new()
+        .route("/health", get(handle_health))
+        .route("/api/status", get(handle_status::<S>))
+        .route("/ws", get(handle_ws_upgrade::<S>))
+        .with_state(state.clone());
+
+    // Strictly gate `/debug/*` routes to `MULTITOOL_DEBUG_MODE=1` (never mounted in production).
+    if state.debug_gate.is_enabled() {
+        app = app.merge(debug_routes(state.debug_gate.clone()));
+    }
+    app
+}
+
+pub struct RunningServer {
+    pub addr: SocketAddr,
+    pub server_task: JoinHandle<()>,
+    pub tick_task: JoinHandle<()>,
+}
+
+impl RunningServer {
+    pub fn shutdown(self) {
+        self.tick_task.abort();
+        self.server_task.abort();
+    }
+}
+
+pub async fn spawn_server<S: StoragePort + 'static>(
+    state: Arc<RpServerState<S>>,
+) -> Result<RunningServer, std::io::Error> {
+    let listener = TcpListener::bind(&state.config.bind_addr).await?;
+    let addr = listener.local_addr()?;
+    let app = build_router(state.clone());
+
+    let tick_state = state.clone();
+    let interval_ms = (1000 / state.config.tick_rate_hz.max(1) as u64).max(10);
+    let tick_task = tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(std::time::Duration::from_millis(interval_ms));
+        loop {
+            ticker.tick().await;
+            let (tick, synced) = tick_state.run_tick();
+
+            if tick_state.debug_gate.is_enabled() {
+                if tick == 1 && !tick_state.tick_cb_sent.swap(true, Ordering::SeqCst) {
+                    tick_state
+                        .debug_gate
+                        .emit_callback(
+                            "rp-server-tick",
+                            &format!(
+                                "Authoritative tick loop active (tick={}, rate={}Hz)",
+                                tick, tick_state.config.tick_rate_hz
+                            ),
+                        )
+                        .await;
+                }
+                if synced >= 2 && !tick_state.sync_cb_sent.swap(true, Ordering::SeqCst) {
+                    tick_state
+                        .debug_gate
+                        .pause_breakpoint("rp-server-sync-gate", 16)
+                        .await;
+                    tick_state
+                        .debug_gate
+                        .emit_callback(
+                            "rp-server-sync",
+                            &format!(
+                                "Spatial WorldSnapshot synced across {} nearby players at tick {}",
+                                synced, tick
+                            ),
+                        )
+                        .await;
+                }
+            }
+        }
+    });
+
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    Ok(RunningServer {
+        addr,
+        server_task,
+        tick_task,
+    })
+}
+
+/// Helper to encode a binary `rp-protocol` frame for WebSocket tests/clients.
+pub fn encode_ws_binary(msg: &ClientMessage) -> Vec<u8> {
+    encode_frame(msg, FrameCodec::MsgPack).expect("encode client frame")
+}

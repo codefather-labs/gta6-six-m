@@ -49,13 +49,30 @@ Static ASCII scan of `game_scarlett_master.exe` returned **0 hits** for unstripp
   1. **Option 1 (Fastest Stage 1 path):** Integrate `VisePluginDriver` with VISE (`vise-core.dll` / ViceHook) inside VODKA to immediately get script-thread tick & native invocation without re-deriving every obfuscated native hash.
   2. **Option 2 (Autonomous Stage 2 path):** Cross-reference native 64-bit hashes extracted from `Game/script.rpf` (4.35 MB) against `RegisterNative` call sites in `.text` (`0x1000..0x5f40966`) and validate `scrThread` TLS (`0xaf3d000`) & `CPedFactory` pointers dynamically inside a live VODKA session.
 
-## 5. Hook Slot Status (`rp-adapter-vodka/src/signatures/scarlett_1_0_2_1.rs`)
+## 5. Campaign Suppression vs Living World Matrix (`CON-4`)
+
+Per `CON-4`, **6M** preserves full single-player world life by default and suppresses **only** story-campaign progression:
+
+| Subsystem | Default 6M Policy | Target RAGE 9 Native / Hook Mechanism |
+| --- | --- | --- |
+| **Story Campaign & Mission Scripts** | **SUPPRESS** | Identify & terminate/block story controller `scrThread` instances; prevent mission trigger activation |
+| **Intro Cutscenes & Forced Camera** | **SUPPRESS** | `CUTSCENE::STOP_CUTSCENE_IMMEDIATELY`, `CAM::RENDER_SCRIPT_CAMS(false)`, `CAM::DO_SCREEN_FADE_IN` |
+| **Mission-Free Spawn (`spawnmanager`)** | **OVERRIDE** | `REQUEST_MODEL` -> `SET_PLAYER_MODEL` -> `SET_ENTITY_COORDS_NO_OFFSET` -> `LOAD_SCENE` -> `SET_PLAYER_CONTROL(true)` |
+| **Street NPCs & Scenarios** | **KEEP (1.0)** | Keep ped/scenario population multipliers at `1.0` |
+| **Traffic, Parked Cars, Aircraft, Boats** | **KEEP (1.0)** | Keep vehicle/random/parked/ambient aircraft & marine dispatch active |
+| **Wildlife / Animals** | **KEEP (1.0)** | Do not suppress animal/wildlife population zones |
+| **Police, Wanted Level & Law Enforcement** | **KEEP (Default ON)** | Keep `MAX_WANTED_LEVEL` and police/EMS/fire dispatch services enabled by default (configurable per server via `WorldPolicy`) |
+
+### Archive Format Finding (RPF9)
+- Observed `Game/script.rpf`, `Game/common.rpf`, `Game/appdata0.rpf`, and `Game/data.rpf` all start with magic `9FPR` (`0x52504639` = **RPF9**) with encrypted/compressed entry name tables (zero plaintext `.ysc` names on disk).
+- **Conclusion:** Rather than patching RPF9 archives on disk, Stage 1 should intercept scripts/natives at runtime via **VISE C-ABI** + `gta6-native-db` hashes (`VisePluginDriver`) or direct `.text` `RegisterNative`/`scrThread` hooks (`DirectScarlettDriver`).
+
+## 6. Hook Slot Status (`rp-adapter-vodka/src/signatures/scarlett_1_0_2_1.rs`)
 
 | Slot | Status | Evidence / Next Step |
 | --- | --- | --- |
 | `SCARLETT_PROFILE` (`SHA-256`, `imphash`, `image_base`, `size`) | **Verified (Static REA)** | Checked by `BuildFingerprintGuard` & `tests/re_signatures.rs` |
 | `SCARLETT_SECTIONS` (`.text`, `.rdata`, `.data`, `.pdata`, `.tls`) | **Verified (Static PE)** | Bounds AOB scans strictly to `.text` (`0x1000..0x5f40966`) |
-| `native_registration_table_pattern` | **Unresolved (Dynamic RE needed)** | Cross-ref `script.rpf` hashes or bind via `VisePluginDriver` |
-| `local_ped_factory_pattern` | **Unresolved (Dynamic RE needed)** | Trace from `PLAYER_PED_ID` native handler |
-| `world_entity_pool_pattern` | **Unresolved (Dynamic RE needed)** | Trace from `CREATE_PED` / `DELETE_ENTITY` native handlers |
-| `game_tick_hook_pattern` | **Unresolved (Dynamic RE needed)** | Trace from `.tls` (`0xaf3d000`) script thread dispatch |
+| `script_tick` (`RVA 0x03DE2550`, 19B prologue) | **Verified Bit-Exact on Disk** | `41 57 41 56 41 55 41 54 56 57 55 53 48 81 EC D8 04 00 00` confirmed at file offset `0x03DE1950` in `Game/game_scarlett_master.exe` |
+| Direct RAGE 9 Native Handler RVAs (`1.0.2.1`) | **Mapped (Reference Verified)** | `rage.tools` / `1.0.2.1` handler RVA map enables autonomous Rust `NativeContext` calls on `script_tick` with zero VISE runtime dependency |
+| `ped_spawn` & `script_context` AOB scans | **Ready for Live Verification** | Validate inside a live VODKA session under `CircuitBreaker` |

@@ -7,12 +7,13 @@
 /unins000.exe
 
 # Rust build artifacts
-/rp-framework/target/
+/framework/target/
+/examples/*/target/
 **/*.rs.bk
 
 # Frontend dependencies & build output
-/rp-framework/rp-nui-ui/node_modules/
-/rp-framework/rp-nui-ui/dist/
+/framework/nui-ui/node_modules/
+/framework/nui-ui/dist/
 
 # Local runtime databases & logs
 *.db
