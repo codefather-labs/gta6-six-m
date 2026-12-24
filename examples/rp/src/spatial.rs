@@ -1,4 +1,4 @@
-use rp_protocol::Vec3;
+use sixm_protocol::Vec3;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 

@@ -17,7 +17,7 @@
 ---
 
 ## 2. FiveM-style мульти-ресурсная NUI-платформа
-- **Двухуровневая изоляция**: `rp-nui-ui` выступает как **Host Shell** (`nui://__shell__/index.html`), держащий единственное WebSocket-соединение к `rp-client-core` (`/nui`), и монтирующий ресурсы сервера в изолированные `<iframe sandbox="allow-scripts allow-forms">` по виртуальной схеме **`nui://<resource>/<path>`** (`ICoreWebView2CustomSchemeRegistration`).
+- **Двухуровневая изоляция**: `nui-ui` выступает как **Host Shell** (`nui://__shell__/index.html`), держащий единственное WebSocket-соединение к `sixm-client-core` (`/nui`), и монтирующий ресурсы сервера в изолированные `<iframe sandbox="allow-scripts allow-forms">` по виртуальной схеме **`nui://<resource>/<path>`** (`ICoreWebView2CustomSchemeRegistration`).
 - **Аналоги `SendNUIMessage` / `RegisterNUICallback`**:
   - Расширение `NuiEnvelope`: `MountResource`, `UnmountResource`, `SetResourceVisibility`, `ResourceMessage`, `ResourceCallbackRequest/Response`, `keep_input`.
   - Preload `nui-bridge.js` даёт `window.rpNui.invoke(cb, data)` + опциональный shim `fetch("https://<resource>/<callback>")` для портирования FiveM-интерфейсов.
@@ -29,15 +29,15 @@
 
 ---
 
-## 3. UX и функциональность Rust Client Launcher (`rp-launcher`)
+## 3. UX и функциональность Rust Client Launcher (`sixm-launcher`)
 - Единое нативное Windows-приложение на Rust (`windows` + `webview2-com`) без Electron и без Node.js в runtime:
-  - **Окно 1 (Launcher)**: Server Browser (Master List, асинхронный ping/онлайн/теги, проверка совместимости `rp-protocol`), профиль и токены в Windows DPAPI.
-  - **Автодетект VODKA и стейджинг**: DXGI-определение GPU (AMD `0x1002` -> `VodkaLauncherRdna`, иначе `VodkaLauncher`), изолированная staging-папка `%LOCALAPPDATA%\LeonidaRP\staging\mods\` с копированием и SHA-256 проверкой `rp_adapter_vodka.asi`, запуск с `LARP_NO_MODS=0` и `LARP_MODS_DIR`, watchdog дочернего процесса.
+  - **Окно 1 (Launcher)**: Server Browser (Master List, асинхронный ping/онлайн/теги, проверка совместимости `sixm-protocol`), профиль и токены в Windows DPAPI.
+  - **Автодетект VODKA и стейджинг**: DXGI-определение GPU (AMD `0x1002` -> `VodkaLauncherRdna`, иначе `VodkaLauncher`), изолированная staging-папка `%LOCALAPPDATA%\LeonidaRP\staging\mods\` с копированием и SHA-256 проверкой `sixm_adapter_vodka.asi`, запуск с `LARP_NO_MODS=0` и `LARP_MODS_DIR`, watchdog дочернего процесса.
   - **Окно 2 (Transparent Overlay)**: автоматически привязывается к `vodka_hwnd` после старта игры.
 
 ---
 
 ## 4. Поэтапный план (Milestones)
-- **Фаза A (MVP)**: нативное окно `rp-launcher` на WebView2, DXGI-автовыбор VODKA/RDNA, staging `rp_adapter_vodka.asi`, прозрачный WebView2-оверлей с трекингом `vodka_hwnd`, `RP_NUI_IPC_TOKEN` и `Esc`-сброс фокуса.
+- **Фаза A (MVP)**: нативное окно `sixm-launcher` на WebView2, DXGI-автовыбор VODKA/RDNA, staging `sixm_adapter_vodka.asi`, прозрачный WebView2-оверлей с трекингом `vodka_hwnd`, `RP_NUI_IPC_TOKEN` и `Esc`-сброс фокуса.
 - **Фаза B**: виртуальная схема `nui://`, контент-адресуемый SHA-256 кеш, Host Shell + `<iframe sandbox>` + `nui-bridge.js`, полноценный Server Browser и DPAPI-профиль.
 - **Фаза C**: `SetNuiFocusKeepInput`, опциональный D3D12-режим (`OverlaySurface`), hot-reload локальных NUI-ресурсов и `F8` DevTools.

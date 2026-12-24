@@ -1029,117 +1029,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "rp-adapter-mock"
-version = "0.1.0"
-dependencies = [
- "reqwest",
- "rp-client-core",
- "rp-domain",
- "rp-protocol",
- "rp-server",
- "serde_json",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "uuid",
-]
-
-[[package]]
-name = "rp-adapter-vodka"
-version = "0.1.0"
-dependencies = [
- "reqwest",
- "rp-client-core",
- "rp-domain",
- "rp-protocol",
- "rp-server",
- "serde_json",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "rp-client-core"
-version = "0.1.0"
-dependencies = [
- "axum",
- "futures-util",
- "reqwest",
- "rp-adapter-mock",
- "rp-domain",
- "rp-protocol",
- "rp-server",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tokio-tungstenite 0.26.2",
- "tracing",
- "uuid",
-]
-
-[[package]]
 name = "rp-domain"
 version = "0.1.0"
 dependencies = [
  "chrono",
- "rp-protocol",
  "rusqlite",
  "serde",
  "serde_json",
+ "sixm-protocol",
  "thiserror",
- "uuid",
-]
-
-[[package]]
-name = "rp-launcher"
-version = "0.1.0"
-dependencies = [
- "axum",
- "reqwest",
- "rp-adapter-mock",
- "rp-client-core",
- "rp-domain",
- "rp-protocol",
- "rp-server",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "uuid",
-]
-
-[[package]]
-name = "rp-protocol"
-version = "0.1.0"
-dependencies = [
- "reqwest",
- "rmp-serde",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "rp-server"
-version = "0.1.0"
-dependencies = [
- "axum",
- "chrono",
- "futures-util",
- "reqwest",
- "rp-domain",
- "rp-protocol",
- "serde",
- "serde_json",
- "tokio",
- "tokio-tungstenite 0.26.2",
- "tracing",
- "tracing-subscriber",
  "uuid",
 ]
 
@@ -1310,6 +1208,108 @@ checksum = "e8688983a5d291cd2220e0f2823aa7b29a2c221ae7066b5815408ea3a3808a34"
 dependencies = [
  "errno",
  "libc",
+]
+
+[[package]]
+name = "sixm-adapter-mock"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "rp-domain",
+ "serde_json",
+ "sixm-client-core",
+ "sixm-protocol",
+ "sixm-server",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "sixm-adapter-vodka"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "rp-domain",
+ "serde_json",
+ "sixm-client-core",
+ "sixm-protocol",
+ "sixm-server",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "sixm-client-core"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "futures-util",
+ "reqwest",
+ "rp-domain",
+ "serde",
+ "serde_json",
+ "sixm-adapter-mock",
+ "sixm-protocol",
+ "sixm-server",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite 0.26.2",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "sixm-launcher"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "reqwest",
+ "rp-domain",
+ "serde",
+ "serde_json",
+ "sixm-adapter-mock",
+ "sixm-client-core",
+ "sixm-protocol",
+ "sixm-server",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "sixm-protocol"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "rmp-serde",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "sixm-server"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "futures-util",
+ "reqwest",
+ "rp-domain",
+ "serde",
+ "serde_json",
+ "sixm-protocol",
+ "tokio",
+ "tokio-tungstenite 0.26.2",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

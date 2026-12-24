@@ -5,7 +5,7 @@
 ---
 
 ## 0. Диагностика текущего MVP-каркаса
-- Уже есть: `rp-protocol` (`RP6V` v1, JSON + MsgPack), `rp-domain` (`SqliteStorage`, `SpatialGrid`, `ResourceBus`, `parse_chat_input`), `rp-server` (Axum WS, 20 Hz тик, env-gated Debug Router).
+- Уже есть: `sixm-protocol` (`RP6V` v1, JSON + MsgPack), `rp-domain` (`SqliteStorage`, `SpatialGrid`, `ResourceBus`, `parse_chat_input`), `sixm-server` (Axum WS, 20 Hz тик, env-gated Debug Router).
 - Что закрываем при переходе к production-уровню:
   1. Атомарный `transfer_item` в одной БД-транзакции (исключение дюпа).
   2. RBAC/права на команды (`/setjob`, `/ban`) + проверка дистанции для `/pay` + белый список `RegisterNetEvent` (вместо ретрансляции сырых `ResourceEvent`).
@@ -30,7 +30,7 @@
 - Декларативный манифест `rp_resource.toml` (зависимости, скрипты, NUI-файлы, exports, capabilities).
 - **Рекомендуемый рантайм**:
   - Уровень 1: встроенные Rust-модули (`RpResource`) для ядра;
-  - Уровень 2: **Luau (`mlua`, feature `luau`)** с песочницей (лимит памяти + interrupt-лимит инструкций) на сервере и внутри Rust `rp-client-core`, мгновенный hot-reload (`ensure` / `restart` / `stop`);
+  - Уровень 2: **Luau (`mlua`, feature `luau`)** с песочницей (лимит памяти + interrupt-лимит инструкций) на сервере и внутри Rust `sixm-client-core`, мгновенный hot-reload (`ensure` / `restart` / `stop`);
   - Уровень 3 (опционально в Phase C+): WASM (`wasmtime`).
 - Три примитива общения: `TriggerServerEvent` (белый список `RegisterNetEvent`), `TriggerClientEvent` / `TriggerLatentClientEvent`, типизированный `RpcRequest`/`RpcResponse` с `correlation_id`.
 

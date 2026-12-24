@@ -1,12 +1,12 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/rp-protocol",
-    "crates/rp-server",
-    "crates/rp-client-core",
-    "crates/rp-adapter-mock",
-    "crates/rp-adapter-vodka",
-    "crates/rp-launcher",
+    "crates/sixm-protocol",
+    "crates/sixm-server",
+    "crates/sixm-client-core",
+    "crates/sixm-adapter-mock",
+    "crates/sixm-adapter-vodka",
+    "crates/sixm-launcher",
 ]
 
 [workspace.package]
@@ -28,6 +28,6 @@ futures-util = "0.3"
 axum = { version = "0.8", features = ["ws"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-rp-protocol = { path = "crates/rp-protocol" }
+sixm-protocol = { path = "crates/sixm-protocol" }
 rp-domain = { path = "../examples/rp" }
-rp-client-core = { path = "crates/rp-client-core" }
+sixm-client-core = { path = "crates/sixm-client-core" }

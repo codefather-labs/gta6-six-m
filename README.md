@@ -22,12 +22,12 @@
 ## Why 6M?
 
 - **Gamemode-Agnostic Multiplayer Core (`CON-4`)** — Roleplay (`rp-domain`) is only the first gamemode built on top of 6M. The networking, spatial interest management, resource bus, launcher, and `GameBackend` support any server type.
-- **Zero GTA VI Coupling in Server & Client Core (`CON-1`)** — `rp-protocol`, `rp-domain`, `rp-server`, and `rp-client-core` compile and run **100% headlessly** with zero game binaries. Only the thin `rp-adapter-*` driver touches the game process:
-  - **Today (Stage 1):** `rp-adapter-vodka` (`.dll`/`.asi`) targeting the Xbox Series X|S Scarlett (`1.0.2.1`) build under VODKA.
-  - **Future Official PC Release:** Drop in `rp-adapter-pc` against the unchanged `GameBackend` trait — zero rewrites to your server, scripts, or NUI.
-- **Pure Rust Client Backend + Presentation-Only NUI (`CON-3`)** — All client logic (networking, interpolation, state, hooks) runs natively in Rust. Rich FiveM-style overlays (`rp-nui-ui`) are pure HTML/CSS/TypeScript over local WebSocket IPC — never Node.js runtime logic.
+- **Zero GTA VI Coupling in Server & Client Core (`CON-1`)** — `sixm-protocol`, `rp-domain`, `sixm-server`, and `sixm-client-core` compile and run **100% headlessly** with zero game binaries. Only the thin `rp-adapter-*` driver touches the game process:
+  - **Today (Stage 1):** `sixm-adapter-vodka` (`.dll`/`.asi`) targeting the Xbox Series X|S Scarlett (`1.0.2.1`) build under VODKA.
+  - **Future Official PC Release:** Drop in `sixm-adapter-pc` against the unchanged `GameBackend` trait — zero rewrites to your server, scripts, or NUI.
+- **Pure Rust Client Backend + Presentation-Only NUI (`CON-3`)** — All client logic (networking, interpolation, state, hooks) runs natively in Rust. Rich FiveM-style overlays (`nui-ui`) are pure HTML/CSS/TypeScript over local WebSocket IPC — never Node.js runtime logic.
 - **Living World Preserved by Default (`CON-4`)** — Street NPCs, traffic, aircraft, helicopters, wildlife, and police/wanted mechanics remain alive like single-player, suppressing **only** story-campaign missions and intro cutscenes.
-- **Headless Multi-Bot Testing Out of the Box** — Spin up a live server + orbiting test bots (`rp-bot`) + NUI overlay + Win32 `LoadLibraryW` DLL harness in seconds without launching GTA VI.
+- **Headless Multi-Bot Testing Out of the Box** — Spin up a live server + orbiting test bots (`sixm-bot`) + NUI overlay + Win32 `LoadLibraryW` DLL harness in seconds without launching GTA VI.
 
 ---
 
@@ -43,9 +43,9 @@
 
 ```mermaid
 flowchart LR
-    NUI["6M NUI Overlay<br/>(HTML/CSS/TS · WebView2)"] <-->|"Local WS IPC (/nui)<br/>Presentation Only"| CORE["rp-client-core<br/>(Pure Rust Client Backend)"]
-    CORE <-->|"GameBackend Trait<br/>(Swappable)"| ADAPTER["Adapter Driver<br/>• rp-adapter-mock (Tests/Bots)<br/>• rp-adapter-vodka (.asi / Scarlett)<br/>• rp-adapter-pc (Future PC)"]
-    CORE <-->|"rp-protocol (v1 RP6V)<br/>JSON / MsgPack WS"| SERVER["rp-server<br/>(Authoritative Tokio · 20Hz Tick)"]
+    NUI["6M NUI Overlay<br/>(HTML/CSS/TS · WebView2)"] <-->|"Local WS IPC (/nui)<br/>Presentation Only"| CORE["sixm-client-core<br/>(Pure Rust Client Backend)"]
+    CORE <-->|"GameBackend Trait<br/>(Swappable)"| ADAPTER["Adapter Driver<br/>• sixm-adapter-mock (Tests/Bots)<br/>• sixm-adapter-vodka (.asi / Scarlett)<br/>• sixm-adapter-pc (Future PC)"]
+    CORE <-->|"sixm-protocol (v1 RP6V)<br/>JSON / MsgPack WS"| SERVER["sixm-server<br/>(Authoritative Tokio · 20Hz Tick)"]
     SERVER <-->|"Hexagonal Ports"| DOMAIN["rp-domain + SQLite<br/>(Spatial Grid · ResourceBus · RP Core)"]
 ```
 
@@ -55,13 +55,13 @@ flowchart LR
 
 | Crate / Package | Role | Game Coupling |
 | --- | --- | --- |
-| [`rp-protocol`](framework/crates/rp-protocol) | Versioned wire protocol (`RP6V` v1, JSON + MsgPack framing) & `NuiEnvelope` IPC types | None |
+| [`sixm-protocol`](framework/crates/sixm-protocol) | Versioned wire protocol (`RP6V` v1, JSON + MsgPack framing) & `NuiEnvelope` IPC types | None |
 | [`examples/rp` (`rp-domain`)](examples/rp) | Reference Roleplay gamemode domain (Accounts, Characters, atomic SQLite Economy/Ledger, Inventory, SpatialGrid, RP Commands, `ResourceBus`) | None |
-| [`rp-server`](framework/crates/rp-server) | Authoritative async Tokio/Axum WebSocket server, 20 Hz spatial snapshots, 3-tier `AmbientSyncMode`, HTTP status API, env-gated Debug Router | None |
-| [`rp-client-core`](framework/crates/rp-client-core) | Game-agnostic Rust client backend, `GameBackend` trait, entity interpolation, local `/nui` WebSocket IPC | None |
-| [`rp-adapter-mock`](framework/crates/rp-adapter-mock) | Headless `GameBackend` + runnable `rp-bot` CLI spawner (orbiting test bots around spawn) | None |
-| [`rp-launcher`](framework/crates/rp-launcher) | `6m-launcher` — VODKA / VodkaRdna auto-detection, isolated SHA-256 `.asi` staging (`LARP_MODS_DIR_ONLY=1`), NUI static host, `--dev-slice` | Launcher paths only |
-| [`rp-adapter-vodka`](framework/crates/rp-adapter-vodka) | Windows x64 `.dll`/`.asi` mod (`DirectScarlettDriver`, RAGE 9 `NativeContext`, x64 trampoline detour `@ 0x03DE2550`, `BuildFingerprintGuard`, SEH Circuit Breaker) | Isolated in `signatures/` |
+| [`sixm-server`](framework/crates/sixm-server) | Authoritative async Tokio/Axum WebSocket server, 20 Hz spatial snapshots, 3-tier `AmbientSyncMode`, HTTP status API, env-gated Debug Router | None |
+| [`sixm-client-core`](framework/crates/sixm-client-core) | Game-agnostic Rust client backend, `GameBackend` trait, entity interpolation, local `/nui` WebSocket IPC | None |
+| [`sixm-adapter-mock`](framework/crates/sixm-adapter-mock) | Headless `GameBackend` + runnable `sixm-bot` CLI spawner (orbiting test bots around spawn) | None |
+| [`sixm-launcher`](framework/crates/sixm-launcher) | `6m-launcher` — VODKA / VodkaRdna auto-detection, isolated SHA-256 `.asi` staging (`LARP_MODS_DIR_ONLY=1`), NUI static host, `--dev-slice` | Launcher paths only |
+| [`sixm-adapter-vodka`](framework/crates/sixm-adapter-vodka) | Windows x64 `.dll`/`.asi` mod (`DirectScarlettDriver`, RAGE 9 `NativeContext`, x64 trampoline detour `@ 0x03DE2550`, `BuildFingerprintGuard`, SEH Circuit Breaker) | Isolated in `signatures/` |
 | [`nui-ui`](framework/nui-ui) | Presentation-only FiveM-style NUI overlay (RP HUD, color-coded RP chat, Character Select, Inventory, IPC Debug) | None |
 
 ---
@@ -72,7 +72,7 @@ flowchart LR
 
 ```powershell
 cd framework
-cargo test -p rp-protocol -p rp-domain -p rp-server -p rp-client-core -p rp-adapter-mock
+cargo test -p sixm-protocol -p rp-domain -p sixm-server -p sixm-client-core -p sixm-adapter-mock
 
 cd nui-ui
 npm ci
@@ -85,8 +85,8 @@ npm run build
 
 ```powershell
 cd framework
-cargo build --release -p rp-adapter-vodka
-Copy-Item target\release\rp_adapter_vodka.dll target\release\rp_adapter_vodka.asi -Force
+cargo build --release -p sixm-adapter-vodka
+Copy-Item target\release\sixm_adapter_vodka.dll target\release\sixm_adapter_vodka.asi -Force
 ```
 
 ### 3. Launch Vertical Slice #1 (Server + 3 Orbiting Bots + NUI Host + VODKA Staging)
@@ -94,10 +94,10 @@ Copy-Item target\release\rp_adapter_vodka.dll target\release\rp_adapter_vodka.as
 ```powershell
 cd framework
 # Dry run (server + 3 bots + NUI host at http://127.0.0.1:7790/ + stages .asi)
-cargo run -p rp-launcher --bin 6m-launcher -- --dev-slice
+cargo run -p sixm-launcher --bin 6m-launcher -- --dev-slice
 
 # Direct launch into GTA VI via VODKA (add --rdna for AMD Radeon, --sync-mode local|hybrid|onesync)
-cargo run -p rp-launcher --bin 6m-launcher -- --dev-slice --launch-vodka
+cargo run -p sixm-launcher --bin 6m-launcher -- --dev-slice --launch-vodka
 ```
 
 ---

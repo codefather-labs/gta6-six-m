@@ -1,6 +1,6 @@
 use crate::error::DomainError;
 use crate::models::{Account, Character, CurrencyKind, Inventory, InventoryItem, LedgerEntry};
-use rp_protocol::{EntityTransform, Vec3};
+use sixm_protocol::{EntityTransform, Vec3};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 use std::sync::Mutex;

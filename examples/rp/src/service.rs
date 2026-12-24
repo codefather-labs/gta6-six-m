@@ -4,7 +4,7 @@ use crate::resources::{ResourceBus, ResourceEvent};
 use crate::spatial::SpatialGrid;
 use crate::storage::StoragePort;
 use chrono::Utc;
-use rp_protocol::{EntityTransform, Vec3};
+use sixm_protocol::{EntityTransform, Vec3};
 use std::sync::{Arc, RwLock};
 use uuid::Uuid;
 

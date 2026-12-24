@@ -17,7 +17,7 @@ pub use storage::{SqliteStorage, StoragePort};
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rp_protocol::Vec3;
+    use sixm_protocol::Vec3;
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,

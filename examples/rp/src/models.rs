@@ -1,4 +1,4 @@
-use rp_protocol::{CharacterDto, EntityTransform, InventoryDto, InventoryItemDto};
+use sixm_protocol::{CharacterDto, EntityTransform, InventoryDto, InventoryItemDto};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 

@@ -1,0 +1,120 @@
+use crate::natives::context::{Gta6NativeCallCtx, NativeContext, NativeHandler, NativeInvoker};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NativeId {
+    PlayerId,
+    PlayerPedId,
+    SetPlayerControl,
+    SetPlayerModel,
+    SetPlayerInvincible,
+    GetEntityCoords,
+    GetEntityHeading,
+    GetEntityHealth,
+    SetEntityCoordsNoOffset,
+    SetEntityHeading,
+    SetEntityVelocity,
+    SetEntityInvincible,
+    FreezeEntityPosition,
+    SetEntityAsMissionEntity,
+    DeleteEntity,
+    RequestModel,
+    HasModelLoaded,
+    SetModelAsNoLongerNeeded,
+    LoadSceneStart,
+    CreatePedWithFlags,
+    SetBlockingOfNonTemporaryEvents,
+    ClearPedTasksImmediately,
+    GetHashKey,
+    GetPedArmourOnBodyPart,
+    RenderScriptCams,
+    IsScreenFadedOut,
+    RevokeScreenFadeOut,
+    IsCutscenePlaying,
+    ScriptThreadIteratorReset,
+    ScriptThreadIteratorGetNextThreadId,
+    GetNameOfScriptWithThisId,
+    TerminateThread,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct NativeEntry {
+    pub id: NativeId,
+    pub name: &'static str,
+    pub hash: u64,
+    pub rva: u32,
+}
+
+/// 32 binary-verified RAGE 9 native handler RVAs for `Game/game_scarlett_master.exe` (`1.0.2.1`,
+/// SHA-256 `e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993`).
+pub const SCARLETT_1_0_2_1_NATIVES: &[NativeEntry] = &[
+    NativeEntry { id: NativeId::PlayerId, name: "PLAYER::PLAYER_ID", hash: 0xBE0F39BFDF49C015, rva: 0x022D_3120 },
+    NativeEntry { id: NativeId::PlayerPedId, name: "PLAYER::PLAYER_PED_ID", hash: 0x6471F11FF69D8A77, rva: 0x0450_4480 },
+    NativeEntry { id: NativeId::SetPlayerControl, name: "PLAYER::SET_PLAYER_CONTROL", hash: 0xD9EE36D7A7D55161, rva: 0x0450_7D60 },
+    NativeEntry { id: NativeId::SetPlayerModel, name: "PLAYER::SET_PLAYER_MODEL", hash: 0x895CEAF912BFC7FF, rva: 0x044F_CDC0 },
+    NativeEntry { id: NativeId::SetPlayerInvincible, name: "PLAYER::SET_PLAYER_INVINCIBLE", hash: 0x7FB384F8DD8F14DF, rva: 0x0450_8020 },
+    NativeEntry { id: NativeId::GetEntityCoords, name: "ENTITY::GET_ENTITY_COORDS", hash: 0x6C660BB25792A0F9, rva: 0x03C0_9D00 },
+    NativeEntry { id: NativeId::GetEntityHeading, name: "ENTITY::GET_ENTITY_HEADING", hash: 0x91D0AAF83DCF226A, rva: 0x03C0_9ED0 },
+    NativeEntry { id: NativeId::GetEntityHealth, name: "ENTITY::GET_ENTITY_HEALTH", hash: 0x158C3F087DC97878, rva: 0x03C0_9F50 },
+    NativeEntry { id: NativeId::SetEntityCoordsNoOffset, name: "ENTITY::SET_ENTITY_COORDS_NO_OFFSET", hash: 0x53E25C7ADC65CCAE, rva: 0x03C1_36D0 },
+    NativeEntry { id: NativeId::SetEntityHeading, name: "ENTITY::SET_ENTITY_HEADING", hash: 0xBA3B9AE430D463F9, rva: 0x03C1_3B80 },
+    NativeEntry { id: NativeId::SetEntityVelocity, name: "ENTITY::SET_ENTITY_VELOCITY", hash: 0x91692E90E3664484, rva: 0x03C1_4F10 },
+    NativeEntry { id: NativeId::SetEntityInvincible, name: "ENTITY::SET_ENTITY_INVINCIBLE", hash: 0x3BD903475A3C78C9, rva: 0x03C1_4370 },
+    NativeEntry { id: NativeId::FreezeEntityPosition, name: "ENTITY::FREEZE_ENTITY_POSITION", hash: 0x294E68AB82610485, rva: 0x03C0_8A00 },
+    NativeEntry { id: NativeId::SetEntityAsMissionEntity, name: "ENTITY::SET_ENTITY_AS_MISSION_ENTITY", hash: 0xF7D1A79123E63D77, rva: 0x03C1_2F00 },
+    NativeEntry { id: NativeId::DeleteEntity, name: "ENTITY::DELETE_ENTITY", hash: 0x42E65B68B32C7387, rva: 0x03C0_6FF0 },
+    NativeEntry { id: NativeId::RequestModel, name: "STREAMING::REQUEST_MODEL", hash: 0x9DB903CF05D701C5, rva: 0x0446_1060 },
+    NativeEntry { id: NativeId::HasModelLoaded, name: "STREAMING::HAS_MODEL_LOADED", hash: 0x622A2E49ED7C4747, rva: 0x0446_95E0 },
+    NativeEntry { id: NativeId::SetModelAsNoLongerNeeded, name: "STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED", hash: 0xD742B065B5269106, rva: 0x0446_0770 },
+    NativeEntry { id: NativeId::LoadSceneStart, name: "STREAMING::LOAD_SCENE_START", hash: 0x1C49648FC78528B6, rva: 0x0446_07C0 },
+    NativeEntry { id: NativeId::CreatePedWithFlags, name: "PED::_CREATE_PED_WITH_FLAGS", hash: 0x0565F19B487129C6, rva: 0x04BC_9040 },
+    NativeEntry { id: NativeId::SetBlockingOfNonTemporaryEvents, name: "PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS", hash: 0x9268240B607556B2, rva: 0x04BD_5CB0 },
+    NativeEntry { id: NativeId::ClearPedTasksImmediately, name: "TASK::CLEAR_PED_TASKS_IMMEDIATELY", hash: 0x834CDF67555CB075, rva: 0x044B_D5C0 },
+    NativeEntry { id: NativeId::GetHashKey, name: "MISC::GET_HASH_KEY", hash: 0x36D40BF6D8EA1B16, rva: 0x03E8_5A60 },
+    NativeEntry { id: NativeId::GetPedArmourOnBodyPart, name: "PED::_GET_PED_ARMOUR_ON_BODY_PART", hash: 0x8A0D044446E8FB87, rva: 0x04BC_B960 },
+    NativeEntry { id: NativeId::RenderScriptCams, name: "CAMERA::RENDER_SCRIPT_CAMS", hash: 0x1B6BD1B0CCD7EE98, rva: 0x03CD_5EE0 },
+    NativeEntry { id: NativeId::IsScreenFadedOut, name: "CAMERA::IS_SCREEN_FADED_OUT", hash: 0x20D007B80AB8D37F, rva: 0x03CD_4910 },
+    NativeEntry { id: NativeId::RevokeScreenFadeOut, name: "CAMERA::_REVOKE_SCREEN_FADE_OUT", hash: 0x4CEEDCC24AA10604, rva: 0x03CD_6350 },
+    NativeEntry { id: NativeId::IsCutscenePlaying, name: "ANIMSCENE::_IS_CUTSCENE_PLAYING", hash: 0x5729033625EDA6F2, rva: 0x04BF_56C0 },
+    NativeEntry { id: NativeId::ScriptThreadIteratorReset, name: "SCRIPT::SCRIPT_THREAD_ITERATOR_RESET", hash: 0x232797B2C6C7D147, rva: 0x0446_1FA0 },
+    NativeEntry { id: NativeId::ScriptThreadIteratorGetNextThreadId, name: "SCRIPT::SCRIPT_THREAD_ITERATOR_GET_NEXT_THREAD_ID", hash: 0x817C8283C31C04E9, rva: 0x0446_1F50 },
+    NativeEntry { id: NativeId::GetNameOfScriptWithThisId, name: "SCRIPT::GET_NAME_OF_SCRIPT_WITH_THIS_ID", hash: 0xCA4D7C2F8DB34762, rva: 0x0445_E410 },
+    NativeEntry { id: NativeId::TerminateThread, name: "SCRIPT::TERMINATE_THREAD", hash: 0xBF15E5AD7812AD51, rva: 0x0446_8B10 },
+];
+
+pub fn lookup_native_rva(id: NativeId) -> Option<u32> {
+    SCARLETT_1_0_2_1_NATIVES
+        .iter()
+        .find(|e| e.id == id)
+        .map(|e| e.rva)
+}
+
+/// Autonomous RAGE 9 direct-RVA native invoker bound to the mapped `game_scarlett_master.exe` base.
+/// Must ONLY be called from the hooked `script_tick` thread (`RVA 0x03DE2550`).
+pub struct DirectRvaNativeInvoker {
+    image_base: usize,
+}
+
+impl DirectRvaNativeInvoker {
+    pub fn new(image_base: usize) -> Self {
+        Self { image_base }
+    }
+
+    pub fn resolve_handler(&self, id: NativeId) -> Option<NativeHandler> {
+        let rva = lookup_native_rva(id)? as usize;
+        let addr = self.image_base.checked_add(rva)?;
+        Some(unsafe { std::mem::transmute::<usize, NativeHandler>(addr) })
+    }
+}
+
+impl NativeInvoker for DirectRvaNativeInvoker {
+    fn invoke(&self, id: NativeId, ctx: &mut NativeContext) -> bool {
+        let Some(handler) = self.resolve_handler(id) else {
+            return false;
+        };
+        ctx.bind_self();
+        unsafe {
+            handler(&mut ctx.raw as *mut Gta6NativeCallCtx);
+        }
+        true
+    }
+}

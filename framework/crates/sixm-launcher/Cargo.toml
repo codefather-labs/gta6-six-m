@@ -1,0 +1,25 @@
+[package]
+name = "sixm-launcher"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "6m-launcher"
+path = "src/main.rs"
+
+[dependencies]
+sixm-protocol.workspace = true
+rp-domain.workspace = true
+sixm-server = { path = "../sixm-server" }
+sixm-adapter-mock = { path = "../sixm-adapter-mock" }
+tokio.workspace = true
+axum.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+sixm-client-core.workspace = true
+reqwest.workspace = true
+uuid.workspace = true

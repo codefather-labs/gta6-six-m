@@ -1,6 +1,6 @@
-# Контур 3: Архитектурный и RE-план для GTA VI Scarlett (`1.0.2.1`) / VODKA Native Adapter (`rp-adapter-vodka`) и миграции на будущий PC-релиз
+# Контур 3: Архитектурный и RE-план для GTA VI Scarlett (`1.0.2.1`) / VODKA Native Adapter (`sixm-adapter-vodka`) и миграции на будущий PC-релиз
 
-> Документ базируется на текущем состоянии репозитория (`docs/ARCHITECTURE.md`, `docs/RE_SCARLETT_NOTES.md`, `VodkaLauncher/README.md`, `rp-framework/crates/rp-adapter-vodka/`, `rp-framework/crates/rp-client-core/src/backend.rs`).
+> Документ базируется на текущем состоянии репозитория (`docs/ARCHITECTURE.md`, `docs/RE_SCARLETT_NOTES.md`, `VodkaLauncher/README.md`, `framework/crates/sixm-adapter-vodka/`, `framework/crates/sixm-client-core/src/backend.rs`).
 
 ---
 
@@ -12,7 +12,7 @@
 
 | Критерий | A. Прямой AOB-хукинг `game_scarlett_master.exe` | B. Интеграция через VISE (C++ Plugin ABI / `vise-luau.asi` мост) | C. Интеграция через ViceHook (`.asi` + экспорты хука/тикеров) |
 | --- | --- | --- | --- |
-| **Зависимости** | Нулевые внешние зависимости (достаточно `rp_adapter_vodka.asi` в `LARP_MODS_DIR`) | Требует установленного VISE; зависит от его версии и стабильности ABI | Требует совместимого ViceHook рядом с `.asi` в VODKA |
+| **Зависимости** | Нулевые внешние зависимости (достаточно `sixm_adapter_vodka.asi` в `LARP_MODS_DIR`) | Требует установленного VISE; зависит от его версии и стабильности ABI | Требует совместимого ViceHook рядом с `.asi` в VODKA |
 | **Время до первого рабочего прототипа** | Высокое (требуется полный RE тика, Native Registration Table, пулов) | **Минимальное**, если VISE уже предоставляет `invoke_native` и `on_script_tick` | Среднее (упрощает тик/жизненный цикл, но не всегда даёт полный доступ к пулам) |
 | **Контроль над памятью и потоками** | Максимальный (прямое чтение `CPedFactory`, пулов, SEH-изоляция, детерминированный хук) | Ограничен экспортируемым API; при использовании Luau — доп. оверхед сериализации и GC | Средний (зависит от предоставляемых коллбэков) |
 | **Устойчивость к конфликтам модов** | Риск двойного хука одного и того же пролога, если активен VISE/ViceHook | Низкий риск конфликтов, т. к. VISE сам мультиплексирует хуки | Низкий риск конфликтов в рамках ViceHook |
@@ -20,10 +20,10 @@
 
 ### 1.2. Рекомендуемая гибридная стратегия (Adapter Driver Pattern)
 
-Не привязывать `VodkaGameBackend` жестко к одному механизму. Вместо этого ввести внутри `rp-adapter-vodka` внутренний трейт **`ScarlettDriver`** (приватный для крейта адаптера) и выбирать драйвер динамически на старте (с приоритетом через env-переменную `RP_VODKA_DRIVER=auto|vise|direct|fallback`):
+Не привязывать `VodkaGameBackend` жестко к одному механизму. Вместо этого ввести внутри `sixm-adapter-vodka` внутренний трейт **`ScarlettDriver`** (приватный для крейта адаптера) и выбирать драйвер динамически на старте (с приоритетом через env-переменную `RP_VODKA_DRIVER=auto|vise|direct|fallback`):
 
 ```text
-rp-client-core (GameBackend trait)
+sixm-client-core (GameBackend trait)
         │
         ▼
 VodkaGameBackend (thread-safe state + command queue + telemetry)
@@ -79,13 +79,13 @@ VodkaGameBackend (thread-safe state + command queue + telemetry)
 
 1. **SEH + `catch_unwind`:** запрет unwind через FFI; Windows SEH-обёртка вокруг сканирования памяти (с `VirtualQuery`) и каждого вызова натива; **Circuit Breaker** — при первом исключении лог + откат в `DiagnosticFallback`.
 2. **Очередь команд (`Tokio -> GameTick`):** bounded non-blocking очередь с коалесцингом `update_remote_entity` (ровно одно обновление на сущность за тик).
-3. **Телеметрия и файловый логгер:** `logs/rp-adapter-vodka.log` + статус адаптера в NUI Debug Inspector.
+3. **Телеметрия и файловый логгер:** `logs/sixm-adapter-vodka.log` + статус адаптера в NUI Debug Inspector.
 
 ---
 
-## 4. Контракт миграции на официальный PC-релиз (`rp-adapter-pc`)
+## 4. Контракт миграции на официальный PC-релиз (`sixm-adapter-pc`)
 
-При выходе ПК-версии общие примитивы (`scanner`, SEH Circuit Breaker, очередь `Tokio -> GameTick`, конечный автомат стриминга моделей) выносятся в `rp-adapter-common`. Заменяется только крейт адаптера (`rp-adapter-vodka` -> `rp-adapter-pc`); `rp-protocol`, `rp-domain`, `rp-server`, `rp-client-core` и `rp-nui-ui` не меняются.
+При выходе ПК-версии общие примитивы (`scanner`, SEH Circuit Breaker, очередь `Tokio -> GameTick`, конечный автомат стриминга моделей) выносятся в `sixm-adapter-common`. Заменяется только крейт адаптера (`sixm-adapter-vodka` -> `sixm-adapter-pc`); `sixm-protocol`, `rp-domain`, `sixm-server`, `sixm-client-core` и `nui-ui` не меняются.
 
 ---
 

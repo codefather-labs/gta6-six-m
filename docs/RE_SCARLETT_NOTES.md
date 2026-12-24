@@ -67,7 +67,7 @@ Per `CON-4`, **6M** preserves full single-player world life by default and suppr
 - Observed `Game/script.rpf`, `Game/common.rpf`, `Game/appdata0.rpf`, and `Game/data.rpf` all start with magic `9FPR` (`0x52504639` = **RPF9**) with encrypted/compressed entry name tables (zero plaintext `.ysc` names on disk).
 - **Conclusion:** Rather than patching RPF9 archives on disk, Stage 1 should intercept scripts/natives at runtime via **VISE C-ABI** + `gta6-native-db` hashes (`VisePluginDriver`) or direct `.text` `RegisterNative`/`scrThread` hooks (`DirectScarlettDriver`).
 
-## 6. Hook Slot Status (`rp-adapter-vodka/src/signatures/scarlett_1_0_2_1.rs`)
+## 6. Hook Slot Status (`sixm-adapter-vodka/src/signatures/scarlett_1_0_2_1.rs`)
 
 | Slot | Status | Evidence / Next Step |
 | --- | --- | --- |

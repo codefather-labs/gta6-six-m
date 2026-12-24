@@ -1,5 +1,5 @@
 use rp_domain::{CurrencyKind, InventoryItem, RpDomainService, SqliteStorage};
-use rp_protocol::{EntityTransform, Vec3};
+use sixm_protocol::{EntityTransform, Vec3};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,

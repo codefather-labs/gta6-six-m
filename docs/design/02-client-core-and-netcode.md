@@ -1,4 +1,4 @@
-# Контур 2: Rust Client Backend (`rp-client-core`), синхронизация мультиплеера и Netcode
+# Контур 2: Rust Client Backend (`sixm-client-core`), синхронизация мультиплеера и Netcode
 
 > Строго соблюдает **CON-1** (нулевая связность с GTA VI/Scarlett/VODKA) и **CON-2 / CON-3** (вся сетевая и клиентская логика в Rust).
 
@@ -32,10 +32,10 @@
 
 ## 4. Эволюция трейта `GameBackend` (Frame-Pumped Command Buffer)
 Чтобы нативы RAGE никогда не вызывались из потоков `tokio`, `GameBackend` эволюционирует в модель `FrameCommandBatch`:
-- `capabilities(&self) -> BackendCapabilities` (позволяет `rp-adapter-vodka` включать хуки поэтапно: сначала педы, потом авто, потом анимации).
+- `capabilities(&self) -> BackendCapabilities` (позволяет `sixm-adapter-vodka` включать хуки поэтапно: сначала педы, потом авто, потом анимации).
 - `sample_local_world(&self) -> LocalWorldSample` (вызывается в игровом потоке адаптера).
 - `apply_frame_commands(&self, commands: &[BackendCommand])` (атомарное применение интерполированных команд за кадр).
-- `rp-adapter-mock`, `rp-adapter-vodka` и будущий `rp-adapter-pc` реализуют ровно этот один интерфейс.
+- `sixm-adapter-mock`, `sixm-adapter-vodka` и будущий `sixm-adapter-pc` реализуют ровно этот один интерфейс.
 
 ---
 

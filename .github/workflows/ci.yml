@@ -20,7 +20,7 @@ jobs:
         with:
           workspaces: framework -> target
       - name: Test game-agnostic framework crates
-        run: cargo test -p rp-protocol -p rp-server -p rp-client-core -p rp-adapter-mock
+        run: cargo test -p sixm-protocol -p sixm-server -p sixm-client-core -p sixm-adapter-mock
       - name: Test examples/rp gamemode crate
         run: cargo test --manifest-path ../examples/rp/Cargo.toml
 
@@ -55,6 +55,6 @@ jobs:
         with:
           workspaces: framework -> target
       - name: Build release cdylib
-        run: cargo build --release -p rp-adapter-vodka
+        run: cargo build --release -p sixm-adapter-vodka
       - name: Run adapter unit tests
-        run: cargo test -p rp-adapter-vodka --lib
+        run: cargo test -p sixm-adapter-vodka --lib
