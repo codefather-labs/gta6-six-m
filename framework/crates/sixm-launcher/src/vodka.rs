@@ -190,6 +190,14 @@ pub fn build_launch_plan(
     env.insert("RP_VODKA_AUTOSTART".into(), "1".into());
     env.insert("RP_SERVER_URL".into(), server_ws_url.to_string());
     env.insert("RP_NUI_IPC_BIND".into(), nui_ipc_bind.to_string());
+    env.insert(
+        "RP_VODKA_LOG_FILE".into(),
+        mods_dir
+            .as_ref()
+            .join("sixm_adapter_vodka.log")
+            .to_string_lossy()
+            .into_owned(),
+    );
 
     Ok(LaunchPlan {
         executable: runner.clone(),

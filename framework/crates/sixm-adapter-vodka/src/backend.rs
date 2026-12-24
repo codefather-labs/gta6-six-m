@@ -29,7 +29,7 @@ pub struct VodkaRemoteMirror {
 /// Uses `TickCommandQueue` (bounded + coalesced), `CircuitBreaker`, and `ScarlettDriver`.
 pub struct VodkaGameBackend {
     mode: RwLock<AdapterMode>,
-    driver: Box<dyn ScarlettDriver>,
+    driver: RwLock<Box<dyn ScarlettDriver>>,
     breaker: CircuitBreaker,
     queue: TickCommandQueue,
     local_sample: RwLock<LocalPlayerSample>,
@@ -61,13 +61,35 @@ impl VodkaGameBackend {
         };
         Self {
             mode: RwLock::new(mode),
-            driver,
+            driver: RwLock::new(driver),
             breaker: CircuitBreaker::new(),
             queue: TickCommandQueue::new(1024),
             local_sample: RwLock::new(LocalPlayerSample::default()),
             remotes: RwLock::new(HashMap::new()),
             nui_focus: RwLock::new((false, false)),
         }
+    }
+
+    /// Attempts to upgrade from `DiagnosticFallback` to a live hooked driver once VODKA
+    /// finishes mapping `game_scarlett_master.exe` (~1-3s after `.asi` `DllMain`).
+    pub fn try_upgrade_live_driver(&self, selection: DriverSelection) -> bool {
+        if selection == DriverSelection::Fallback
+            || self.breaker.is_tripped()
+            || *self.mode.read().unwrap() == AdapterMode::HooksActive
+        {
+            return false;
+        }
+        let candidate = select_driver(selection);
+        if candidate.is_live_hooked() {
+            let name = candidate.driver_name();
+            *self.driver.write().unwrap() = candidate;
+            *self.mode.write().unwrap() = AdapterMode::HooksActive;
+            crate::append_log_line(&format!(
+                "[sixm-adapter-vodka] deferred live attach SUCCEEDED driver={name} mode=HooksActive"
+            ));
+            return true;
+        }
+        false
     }
 
     pub fn mode(&self) -> AdapterMode {
@@ -81,7 +103,7 @@ impl VodkaGameBackend {
         if self.breaker.is_tripped() {
             "diagnostic-fallback (breaker-tripped)"
         } else {
-            self.driver.driver_name()
+            self.driver.read().unwrap().driver_name()
         }
     }
 
@@ -138,11 +160,11 @@ impl VodkaGameBackend {
                 }
             }
         }
-        let driver = &self.driver;
         if self
             .breaker
             .run_guarded(std::panic::AssertUnwindSafe(|| {
-                driver.apply_tick_commands(&batch);
+                let drv = self.driver.read().unwrap();
+                drv.apply_tick_commands(&batch);
             }))
             .is_none()
         {
@@ -163,10 +185,10 @@ impl GameBackend for VodkaGameBackend {
 
     fn read_local_player(&self) -> LocalPlayerSample {
         let fallback = *self.local_sample.read().unwrap();
-        let driver = &self.driver;
         self.breaker
             .run_guarded(std::panic::AssertUnwindSafe(|| {
-                driver.read_local_sample(fallback)
+                let drv = self.driver.read().unwrap();
+                drv.read_local_sample(fallback)
             }))
             .unwrap_or(fallback)
     }
@@ -199,9 +221,11 @@ impl GameBackend for VodkaGameBackend {
     }
 
     fn drain_events(&self) -> Vec<GameEvent> {
-        let driver = &self.driver;
         self.breaker
-            .run_guarded(std::panic::AssertUnwindSafe(|| driver.drain_events()))
+            .run_guarded(std::panic::AssertUnwindSafe(|| {
+                let drv = self.driver.read().unwrap();
+                drv.drain_events()
+            }))
             .unwrap_or_default()
     }
 }

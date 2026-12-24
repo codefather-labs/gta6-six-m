@@ -50,9 +50,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let storage = Arc::new(SqliteStorage::open_in_memory()?);
         let domain = Arc::new(RpDomainService::new(storage, scfg.spatial_cell_size));
-        let server = spawn_server(RpServerState::new(scfg.clone(), domain)).await?;
+        let server_state = RpServerState::new(scfg.clone(), domain);
+        server_state.events.on_any(|ctx, ev| {
+            info!(
+                target: "sixm_events",
+                event = %ev.event_name(),
+                session = %ctx.session_id,
+                payload = %ev.payload,
+                "[SIXM-EVENT] live callback received"
+            );
+        });
+        let server = spawn_server(server_state).await?;
         let ws_url = format!("ws://{}/ws", server.addr);
-        info!(%ws_url, "SixM sixm-server listening");
+        info!(%ws_url, events_api = %format!("http://{}/api/events", server.addr), "SIXM sixm-server listening");
 
         let swarm = spawn_bot_swarm(BotSwarmConfig {
             server_ws_url: ws_url.clone(),

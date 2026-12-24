@@ -42,15 +42,22 @@ fn backend_slot() -> &'static Mutex<Option<Arc<VodkaGameBackend>>> {
     BACKEND_SLOT.get_or_init(|| Mutex::new(None))
 }
 
-fn append_log_line(line: &str) {
-    if let Ok(path) = std::env::var("RP_VODKA_LOG_FILE") {
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-        {
-            let _ = writeln!(f, "{line}");
-        }
+pub(crate) fn append_log_line(line: &str) {
+    let path = std::env::var("RP_VODKA_LOG_FILE").unwrap_or_else(|_| {
+        std::env::var("LOCALAPPDATA")
+            .map(|d| format!("{d}\\LeonidaRP\\staging\\mods\\sixm_adapter_vodka.log"))
+            .unwrap_or_else(|_| "sixm_adapter_vodka.log".into())
+    });
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let _ = writeln!(f, "[{ts}] {line}");
     }
 }
 
@@ -85,13 +92,13 @@ fn start_background_client(
                     return;
                 };
                 rt.block_on(async move {
-                    let backend = Arc::new(VodkaGameBackend::with_selection(
-                        DriverSelection::from_env(),
-                    ));
+                    let selection = DriverSelection::from_env();
+                    let backend = Arc::new(VodkaGameBackend::with_selection(selection));
                     append_log_line(&format!(
-                        "[sixm-adapter-vodka] init driver={} mode={:?}",
+                        "[sixm-adapter-vodka] init driver={} mode={:?} selection={:?}",
                         backend.driver_name(),
-                        backend.mode()
+                        backend.mode(),
+                        selection
                     ));
                     if let Ok(mut bs) = backend_slot().lock() {
                         *bs = Some(backend.clone());
@@ -108,15 +115,24 @@ fn start_background_client(
                         NUI_IPC_PORT.store(handle.nui_ipc_addr.port(), Ordering::SeqCst);
                         RUNTIME_READY.store(true, Ordering::SeqCst);
 
-                        // In DiagnosticFallback mode (no live game tick hook yet), pump the
-                        // bounded command queue on a 20Hz timer so remote entities stay mirrored.
+                        // In DiagnosticFallback mode, pump the bounded command queue on a 20Hz
+                        // timer and poll every 500ms for VODKA finishing its PE mapping of
+                        // game_scarlett_master.exe so we attach live automatically.
                         let pump_backend = backend.clone();
                         let pump_task = tokio::spawn(async move {
                             let mut ticker =
                                 tokio::time::interval(std::time::Duration::from_millis(50));
+                            let mut ticks: u64 = 0;
                             loop {
                                 ticker.tick().await;
+                                ticks = ticks.wrapping_add(1);
                                 if pump_backend.mode() == AdapterMode::DiagnosticFallback {
+                                    if ticks % 10 == 0 && ticks <= 1200 {
+                                        if pump_backend.try_upgrade_live_driver(selection) {
+                                            // HooksActive: ONLY the game's script_tick thread may pump natives now!
+                                            continue;
+                                        }
+                                    }
                                     pump_backend.pump_game_tick(64);
                                     REMOTE_COUNT
                                         .store(pump_backend.remote_count(), Ordering::SeqCst);
@@ -219,21 +235,75 @@ pub extern "C" fn rp_vodka_shutdown_safe() {
 }
 
 #[cfg(windows)]
+fn load_sidecar_ini(module: *mut c_void) -> std::collections::HashMap<String, String> {
+    let mut map = std::collections::HashMap::new();
+    extern "system" {
+        fn GetModuleFileNameW(h_module: *mut c_void, lp_filename: *mut u16, n_size: u32) -> u32;
+    }
+    let mut buf = [0u16; 1024];
+    let len = unsafe { GetModuleFileNameW(module, buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if len == 0 || len >= buf.len() {
+        return map;
+    }
+    let mod_path = std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len]));
+    let Some(dir) = mod_path.parent() else {
+        return map;
+    };
+    let ini_path = dir.join("sixm-vodka.ini");
+    let Ok(text) = std::fs::read_to_string(&ini_path) else {
+        return map;
+    };
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') || trimmed.starts_with('[') {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            map.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        }
+    }
+    map
+}
+
+#[cfg(windows)]
 #[no_mangle]
 pub extern "system" fn DllMain(
-    _module: *mut c_void,
+    module: *mut c_void,
     call_reason: u32,
     _reserved: *mut c_void,
 ) -> i32 {
     const DLL_PROCESS_ATTACH: u32 = 1;
     if call_reason == DLL_PROCESS_ATTACH {
-        if std::env::var("RP_VODKA_AUTOSTART").unwrap_or_default() == "1" {
+        let ini = load_sidecar_ini(module);
+        if std::env::var("RP_VODKA_DRIVER").is_err() {
+            if let Some(drv) = ini.get("driver") {
+                std::env::set_var("RP_VODKA_DRIVER", drv);
+            }
+        }
+        if std::env::var("RP_VODKA_LOG_FILE").is_err() {
+            if let Some(log) = ini.get("log_file") {
+                std::env::set_var("RP_VODKA_LOG_FILE", log);
+            }
+        }
+        let autostart = std::env::var("RP_VODKA_AUTOSTART").unwrap_or_default() == "1"
+            || ini.get("autostart").map(|v| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(false);
+        if autostart {
             let url = std::env::var("RP_SERVER_URL")
-                .unwrap_or_else(|_| "ws://127.0.0.1:7777/ws".into());
+                .ok()
+                .or_else(|| ini.get("server_url").cloned())
+                .unwrap_or_else(|| "ws://127.0.0.1:7777/ws".into());
             let ipc = std::env::var("RP_NUI_IPC_BIND")
-                .unwrap_or_else(|_| "127.0.0.1:7780".into());
-            let username = std::env::var("RP_USERNAME").unwrap_or_else(|_| "vodka_player".into());
-            let token = std::env::var("RP_AUTH_TOKEN").unwrap_or_else(|_| "vodka-dev-token".into());
+                .ok()
+                .or_else(|| ini.get("nui_ipc_bind").cloned())
+                .unwrap_or_else(|| "127.0.0.1:7780".into());
+            let username = std::env::var("RP_USERNAME")
+                .ok()
+                .or_else(|| ini.get("username").cloned())
+                .unwrap_or_else(|| "vodka_player".into());
+            let token = std::env::var("RP_AUTH_TOKEN")
+                .ok()
+                .or_else(|| ini.get("token").cloned())
+                .unwrap_or_else(|| "vodka-dev-token".into());
             let _ = start_background_client(url, ipc, username, token);
         }
     }

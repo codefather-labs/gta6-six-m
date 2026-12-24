@@ -166,6 +166,8 @@ struct EngineState {
     next_synthetic_handle: i32,
     tracker: PlayerLifecycleTracker,
     native_tap: Box<dyn NativeEventTap>,
+    cached_local_sample: LocalPlayerSample,
+    tick_count: u64,
 }
 
 /// Game-tick state machine for `DirectScarlettDriver`, generic over `NativeInvoker`
@@ -205,6 +207,8 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                 next_synthetic_handle: 1000,
                 tracker,
                 native_tap,
+                cached_local_sample: LocalPlayerSample::default(),
+                tick_count: 0,
             }),
         }
     }
@@ -215,7 +219,15 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
         for ev in native_events {
             st.tracker.push_event(ev);
         }
-        st.tracker.drain_events()
+        let drained = st.tracker.drain_events();
+        for ev in &drained {
+            crate::append_log_line(&format!(
+                "[event] kind={} payload={}",
+                ev.event_name(),
+                ev.payload
+            ));
+        }
+        drained
     }
 
     /// CON-4 Clean Freeroam Bootstrap:
@@ -340,6 +352,17 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
         }
 
         st.freeroam_unlocked = true;
+        crate::append_log_line(&format!(
+            "[freeroam_bootstrap] unlocked=true invincible={} observed_scripts={} terminated_scripts={:?} all_scripts={:?}",
+            self.config.invincible,
+            st.observed_scripts.len(),
+            st.terminated_scripts,
+            st.observed_scripts,
+        ));
+    }
+
+    pub fn cached_local_sample(&self) -> LocalPlayerSample {
+        self.state.lock().unwrap().cached_local_sample
     }
 
     pub fn terminated_scripts(&self) -> Vec<String> {
@@ -395,18 +418,55 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
             sample.armor = arm;
         }
 
-        self.state
-            .lock()
-            .unwrap()
-            .tracker
-            .observe_local_player(ped, sample);
+        {
+            let mut st = self.state.lock().unwrap();
+            st.cached_local_sample = sample;
+            st.tick_count = st.tick_count.saturating_add(1);
+            if st.tick_count == 1 || st.tick_count % 60 == 0 {
+                crate::append_log_line(&format!(
+                    "[telemetry] tick={} ped={} pos=({:.3}, {:.3}, {:.3}) heading={:.2} hp={} armor={}",
+                    st.tick_count,
+                    ped,
+                    sample.transform.position.x,
+                    sample.transform.position.y,
+                    sample.transform.position.z,
+                    sample.transform.heading,
+                    sample.health,
+                    sample.armor,
+                ));
+            }
+            st.tracker.observe_local_player(ped, sample);
+        }
 
         sample
     }
 
     /// Processes a drained `GameTickCommand` batch and advances the model-streaming state machine.
+    /// Runs on the hooked `script_tick` thread: samples the local player safely on the
+    /// script thread (caching for Tokio), runs freeroam bootstrap once the player ped
+    /// is alive (`ped != 0`), and applies remote commands.
     pub fn step_tick_commands(&self, commands: &[GameTickCommand]) {
+        let mut ped_ctx = NativeContext::new();
+        let ped = if self.invoker.invoke(NativeId::PlayerPedId, &mut ped_ctx) {
+            ped_ctx.result_i32()
+        } else {
+            0
+        };
+        if ped == 0 {
+            let mut st = self.state.lock().unwrap();
+            st.tick_count = st.tick_count.saturating_add(1);
+            if st.tick_count == 1 || st.tick_count % 120 == 0 {
+                crate::append_log_line(&format!(
+                    "[script_tick] hook alive! tick={} waiting for local player ped (ped=0)",
+                    st.tick_count
+                ));
+            }
+            return;
+        }
+
         self.ensure_freeroam_unlocked();
+        let fallback = self.cached_local_sample();
+        let _ = self.read_local_player_live(fallback);
         let mut st = self.state.lock().unwrap();
         let mut ctx = NativeContext::new();
 
@@ -621,9 +681,20 @@ impl DirectScarlettDriver {
             ) {
                 Ok(d) => {
                     ORIG_SCRIPT_TICK.store(d.trampoline_ptr() as usize, Ordering::Release);
+                    crate::append_log_line(&format!(
+                        "[direct-scarlett] hooked script_tick! image_base=0x{image_base:x} target=0x{:x} trampoline=0x{:x}",
+                        target as usize,
+                        d.trampoline_ptr() as usize
+                    ));
                     Some(d)
                 }
-                Err(_) => return None,
+                Err(e) => {
+                    crate::append_log_line(&format!(
+                        "[direct-scarlett] detour install failed at image_base=0x{image_base:x} target=0x{:x}: {e}",
+                        target as usize
+                    ));
+                    return None;
+                }
             }
         };
         #[cfg(not(windows))]
@@ -645,8 +716,10 @@ impl ScarlettDriver for DirectScarlettDriver {
         self._detour.as_ref().is_some_and(|d| d.is_active())
     }
 
-    fn read_local_sample(&self, fallback: LocalPlayerSample) -> LocalPlayerSample {
-        self.engine.read_local_player_live(fallback)
+    fn read_local_sample(&self, _fallback: LocalPlayerSample) -> LocalPlayerSample {
+        // NEVER invoke RAGE 9 natives from Tokio worker threads; return the latest
+        // sample captured safely on the hooked `script_tick` game thread.
+        self.engine.cached_local_sample()
     }
 
     fn apply_tick_commands(&self, commands: &[GameTickCommand]) {
