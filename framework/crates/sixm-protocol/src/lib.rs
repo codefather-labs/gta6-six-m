@@ -235,6 +235,10 @@ pub enum GameEventKind {
     OnRespawn,
     OnTakeHit,
     OnTakeDamage,
+    OnIdle,
+    OnRagdoll,
+    OnSwim,
+    OnFly,
     OnCustom,
 }
 
@@ -248,6 +252,10 @@ impl GameEventKind {
         GameEventKind::OnRespawn,
         GameEventKind::OnTakeHit,
         GameEventKind::OnTakeDamage,
+        GameEventKind::OnIdle,
+        GameEventKind::OnRagdoll,
+        GameEventKind::OnSwim,
+        GameEventKind::OnFly,
         GameEventKind::OnCustom,
     ];
 
@@ -261,9 +269,22 @@ impl GameEventKind {
             GameEventKind::OnRespawn => "on_respawn",
             GameEventKind::OnTakeHit => "on_take_hit",
             GameEventKind::OnTakeDamage => "on_take_damage",
+            GameEventKind::OnIdle => "on_idle",
+            GameEventKind::OnRagdoll => "on_ragdoll",
+            GameEventKind::OnSwim => "on_swim",
+            GameEventKind::OnFly => "on_fly",
             GameEventKind::OnCustom => "on_custom",
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CharacterStateEventData {
+    pub position: Vec3,
+    pub heading: f32,
+    pub state: String,
+    #[serde(default)]
+    pub ped_handle: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -440,6 +461,15 @@ pub enum ServerMessage {
         payload: serde_json::Value,
     },
     GameEvent(GameEvent),
+    Teleport {
+        #[serde(default)]
+        target_entity_id: Option<Uuid>,
+        position: Vec3,
+        #[serde(default)]
+        heading: Option<f32>,
+        #[serde(default)]
+        wait_for_idle: bool,
+    },
     Error {
         code: String,
         message: String,
@@ -653,7 +683,31 @@ mod tests {
                 &SpawnEventData { position: pos, heading: 0.0, health: 100, armor: 0, ped_handle: 43 },
             )
             .unwrap(),
-            GameEvent::custom("player:bank_heist_started", 9, serde_json::json!({ "vault": "vice_central" })),
+            GameEvent::with_typed_payload(
+                GameEventKind::OnIdle,
+                9,
+                &CharacterStateEventData { position: pos, heading: 0.0, state: "idle".into(), ped_handle: 43 },
+            )
+            .unwrap(),
+            GameEvent::with_typed_payload(
+                GameEventKind::OnRagdoll,
+                10,
+                &CharacterStateEventData { position: pos, heading: 0.0, state: "ragdoll".into(), ped_handle: 43 },
+            )
+            .unwrap(),
+            GameEvent::with_typed_payload(
+                GameEventKind::OnSwim,
+                11,
+                &CharacterStateEventData { position: pos, heading: 0.0, state: "swim".into(), ped_handle: 43 },
+            )
+            .unwrap(),
+            GameEvent::with_typed_payload(
+                GameEventKind::OnFly,
+                12,
+                &CharacterStateEventData { position: pos, heading: 0.0, state: "fly".into(), ped_handle: 43 },
+            )
+            .unwrap(),
+            GameEvent::custom("player:bank_heist_started", 13, serde_json::json!({ "vault": "vice_central" })),
         ];
         assert_eq!(samples.len(), GameEventKind::ALL.len());
 

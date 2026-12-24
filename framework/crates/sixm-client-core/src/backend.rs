@@ -1,4 +1,4 @@
-use sixm_protocol::{EntityTransform, GameEvent};
+use sixm_protocol::{EntityTransform, GameEvent, Vec3};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -42,4 +42,8 @@ pub trait GameBackend: Send + Sync + 'static {
     fn drain_events(&self) -> Vec<GameEvent> {
         Vec::new()
     }
+
+    /// Requests teleporting the local player ped to `position` (and optional `heading`).
+    /// When `wait_for_idle` is true, the adapter defers teleport until the character enters `OnIdle`.
+    fn teleport_local(&self, _position: Vec3, _heading: Option<f32>, _wait_for_idle: bool) {}
 }

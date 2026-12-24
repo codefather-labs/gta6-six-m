@@ -1,4 +1,4 @@
-use sixm_protocol::EntityTransform;
+use sixm_protocol::{EntityTransform, Vec3};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use uuid::Uuid;
@@ -22,6 +22,11 @@ pub enum GameTickCommand {
     SetNuiFocus {
         has_focus: bool,
         has_cursor: bool,
+    },
+    TeleportLocal {
+        position: Vec3,
+        heading: Option<f32>,
+        wait_for_idle: bool,
     },
 }
 
@@ -92,6 +97,19 @@ impl TickCommandQueue {
         g.ordered.push_back(GameTickCommand::SetNuiFocus {
             has_focus,
             has_cursor,
+        });
+    }
+
+    pub fn push_teleport(&self, position: Vec3, heading: Option<f32>, wait_for_idle: bool) {
+        let mut g = self.inner.lock().unwrap();
+        if g.ordered.len() >= g.capacity {
+            g.ordered.pop_front();
+            g.dropped_count += 1;
+        }
+        g.ordered.push_back(GameTickCommand::TeleportLocal {
+            position,
+            heading,
+            wait_for_idle,
         });
     }
 

@@ -1,7 +1,7 @@
 use crate::detour::X64TrampolineDetour;
-use crate::events::{NativeEventTap, NoopNativeEventTap, PlayerLifecycleTracker};
+use crate::events::{CharacterStateFlags, NativeEventTap, NoopNativeEventTap, PlayerLifecycleTracker};
 use crate::guard::locate_scarlett_image_base;
-use crate::natives::{DirectRvaNativeInvoker, NativeContext, NativeId, NativeInvoker};
+use crate::natives::{DirectRvaNativeInvoker, EntityHandle128, NativeContext, NativeId, NativeInvoker};
 use crate::queue::GameTickCommand;
 use crate::signatures::scarlett_1_0_2_1::{
     SCARLETT_HOOK_SLOTS, SCARLETT_PROFILE, SCRIPT_TICK_PATCH_LEN, SCRIPT_TICK_PROLOGUE,
@@ -168,6 +168,7 @@ struct EngineState {
     native_tap: Box<dyn NativeEventTap>,
     cached_local_sample: LocalPlayerSample,
     tick_count: u64,
+    pending_teleport: Option<(Vec3, Option<f32>, bool)>,
 }
 
 /// Game-tick state machine for `DirectScarlettDriver`, generic over `NativeInvoker`
@@ -209,6 +210,7 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                 native_tap,
                 cached_local_sample: LocalPlayerSample::default(),
                 tick_count: 0,
+                pending_teleport: None,
             }),
         }
     }
@@ -242,39 +244,15 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
         }
         let mut ctx = NativeContext::new();
 
-        // 1. Unlock player control & camera
-        ctx.reset();
-        let player_id = if self.invoker.invoke(NativeId::PlayerId, &mut ctx) {
-            ctx.result_i32()
-        } else {
-            0
-        };
-        ctx.reset();
-        ctx.push_i32(player_id);
-        ctx.push_bool(true);
-        ctx.push_i32(0);
-        self.invoker.invoke(NativeId::SetPlayerControl, &mut ctx);
-
-        ctx.reset();
-        ctx.push_bool(false);
-        ctx.push_bool(false);
-        ctx.push_i32(0);
-        ctx.push_bool(true);
-        ctx.push_bool(false);
-        self.invoker.invoke(NativeId::RenderScriptCams, &mut ctx);
-
-        ctx.reset();
-        if self.invoker.invoke(NativeId::IsScreenFadedOut, &mut ctx) && ctx.result_bool() {
-            ctx.reset();
-            self.invoker.invoke(NativeId::RevokeScreenFadeOut, &mut ctx);
-        }
+        // 1. Local player_id is always 0 on local Scarlett client (do not invoke unverified 0x022D3120).
+        let player_id: i32 = 0;
 
         // 2. Local ped invincibility & optional spawn teleport
         ctx.reset();
         let ped = if self.invoker.invoke(NativeId::PlayerPedId, &mut ctx) {
-            ctx.result_i32()
+            ctx.result_handle()
         } else {
-            0
+            EntityHandle128::default()
         };
         if self.config.invincible {
             ctx.reset();
@@ -282,30 +260,15 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
             ctx.push_bool(true);
             self.invoker.invoke(NativeId::SetPlayerInvincible, &mut ctx);
 
-            if ped != 0 {
+            if ped.is_valid() {
                 ctx.reset();
-                ctx.push_i32(ped);
+                ctx.push_handle(ped);
                 ctx.push_bool(true);
                 self.invoker.invoke(NativeId::SetEntityInvincible, &mut ctx);
             }
         }
-        if let (Some(pos), true) = (self.config.spawn_pos, ped != 0) {
-            ctx.reset();
-            ctx.push_i32(ped);
-            ctx.push_f32(pos.x);
-            ctx.push_f32(pos.y);
-            ctx.push_f32(pos.z);
-            ctx.push_bool(false);
-            ctx.push_bool(false);
-            ctx.push_bool(false);
-            self.invoker
-                .invoke(NativeId::SetEntityCoordsNoOffset, &mut ctx);
-
-            ctx.reset();
-            ctx.push_i32(ped);
-            ctx.push_bool(false);
-            self.invoker
-                .invoke(NativeId::FreezeEntityPosition, &mut ctx);
+        if let (Some(pos), true) = (self.config.spawn_pos, ped.is_valid()) {
+            self.apply_local_teleport(&mut ctx, ped, pos, None);
         }
 
         // 3. Enumerate active script threads & suppress story-campaign scripts only (CON-4)
@@ -373,42 +336,82 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
         self.state.lock().unwrap().observed_scripts.clone()
     }
 
-    /// Reads the live local player ped's coords, heading, and health on `script_tick`.
+    fn apply_local_teleport(
+        &self,
+        ctx: &mut NativeContext,
+        ped: EntityHandle128,
+        pos: Vec3,
+        heading: Option<f32>,
+    ) {
+        // Binary-verified RAGE 9 SET_ENTITY_COORDS_NO_OFFSET (0x03C136D0):
+        // [args+0x00..0x10] = EntityHandle128, [args+0x10..0x20] = packed ScrVec3,
+        // [args+0x20..0x38] = 3 bool flags, [args+0x38] = f32 param.
+        ctx.reset();
+        ctx.push_handle(ped);
+        ctx.push_vec3(pos);
+        ctx.push_bool(false);
+        ctx.push_bool(false);
+        ctx.push_bool(false);
+        ctx.push_f32(0.0);
+        self.invoker
+            .invoke(NativeId::SetEntityCoordsNoOffset, ctx);
+
+        if let Some(hdg) = heading {
+            ctx.reset();
+            ctx.push_handle(ped);
+            ctx.push_f32(hdg);
+            self.invoker.invoke(NativeId::SetEntityHeading, ctx);
+        }
+
+        ctx.reset();
+        ctx.push_handle(ped);
+        ctx.push_bool(false);
+        self.invoker.invoke(NativeId::FreezeEntityPosition, ctx);
+
+        crate::append_log_line(&format!(
+            "[teleport] executed ped=0x{:016x}:{:016x} pos=({:.3}, {:.3}, {:.3}) heading={:?}",
+            ped.hi, ped.lo, pos.x, pos.y, pos.z, heading
+        ));
+    }
+
+    /// Reads the live local player ped's coords, heading, health, armor, and animation/physics
+    /// state flags on `script_tick` using GTA VI's binary-verified 128-bit `EntityHandle128`
+    /// and 16-byte packed SIMD `ScrVec3` ABI.
     pub fn read_local_player_live(&self, fallback: LocalPlayerSample) -> LocalPlayerSample {
         let mut ctx = NativeContext::new();
         ctx.reset();
         if !self.invoker.invoke(NativeId::PlayerPedId, &mut ctx) {
             return fallback;
         }
-        let ped = ctx.result_i32();
-        if ped == 0 {
+        let ped = ctx.result_handle();
+        if !ped.is_valid() {
             return fallback;
         }
 
         let mut sample = fallback;
 
         ctx.reset();
-        ctx.push_i32(ped);
+        ctx.push_handle(ped);
         ctx.push_bool(true);
         if self.invoker.invoke(NativeId::GetEntityCoords, &mut ctx) {
             sample.transform.position = ctx.result_vec3();
         }
 
         ctx.reset();
-        ctx.push_i32(ped);
+        ctx.push_handle(ped);
         if self.invoker.invoke(NativeId::GetEntityHeading, &mut ctx) {
             sample.transform.heading = ctx.result_f32();
         }
 
         ctx.reset();
-        ctx.push_i32(ped);
+        ctx.push_handle(ped);
         if self.invoker.invoke(NativeId::GetEntityHealth, &mut ctx) {
             let hp = ctx.result_i32().clamp(0, u16::MAX as i32) as u16;
             sample.health = hp;
         }
 
         ctx.reset();
-        ctx.push_i32(ped);
+        ctx.push_handle(ped);
         ctx.push_i32(0); // body part 0 (torso/default)
         if self
             .invoker
@@ -418,24 +421,71 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
             sample.armor = arm;
         }
 
+        // Character animation & movement state flags (binary-verified 1.0.2.1 RVAs)
+        let mut flags = CharacterStateFlags::default();
+
+        ctx.reset();
+        ctx.push_handle(ped);
+        if self.invoker.invoke(NativeId::IsPedRagdoll, &mut ctx) {
+            flags.is_ragdoll = ctx.result_bool();
+        }
+
+        ctx.reset();
+        ctx.push_handle(ped);
+        if self.invoker.invoke(NativeId::IsPedSwimming, &mut ctx) {
+            flags.is_swimming = ctx.result_bool();
+        }
+
+        ctx.reset();
+        ctx.push_handle(ped);
+        if self.invoker.invoke(NativeId::IsEntityInAir, &mut ctx) {
+            flags.is_in_air = ctx.result_bool();
+        }
+
+        ctx.reset();
+        ctx.push_handle(ped);
+        if self.invoker.invoke(NativeId::IsPedStill, &mut ctx) {
+            flags.is_still = ctx.result_bool();
+        }
+
+        ctx.reset();
+        ctx.push_handle(ped);
+        if self.invoker.invoke(NativeId::IsPedStopped, &mut ctx) {
+            flags.is_stopped = ctx.result_bool();
+        }
+
+        ctx.reset();
+        if self.invoker.invoke(NativeId::IsCutscenePlaying, &mut ctx) {
+            flags.is_cutscene = ctx.result_bool();
+        }
+
         {
             let mut st = self.state.lock().unwrap();
             st.cached_local_sample = sample;
             st.tick_count = st.tick_count.saturating_add(1);
-            if st.tick_count == 1 || st.tick_count % 60 == 0 {
+            st.tracker.observe_local_player(ped.low_i32(), sample);
+            st.tracker.observe_character_state(ped.low_i32(), sample, flags);
+            if st.tick_count == 1 || st.tick_count % 300 == 0 {
                 crate::append_log_line(&format!(
-                    "[telemetry] tick={} ped={} pos=({:.3}, {:.3}, {:.3}) heading={:.2} hp={} armor={}",
+                    "[telemetry] tick={} ped=0x{:016x}:{:016x} pos=({:.3}, {:.3}, {:.3}) heading={:.2} hp={} armor={} idle={} ragdoll={} swim={} air={} still={} stopped={} cutscene={}",
                     st.tick_count,
-                    ped,
+                    ped.hi,
+                    ped.lo,
                     sample.transform.position.x,
                     sample.transform.position.y,
                     sample.transform.position.z,
                     sample.transform.heading,
                     sample.health,
                     sample.armor,
+                    st.tracker.is_idle(),
+                    flags.is_ragdoll,
+                    flags.is_swimming,
+                    flags.is_in_air,
+                    flags.is_still,
+                    flags.is_stopped,
+                    flags.is_cutscene,
                 ));
             }
-            st.tracker.observe_local_player(ped, sample);
         }
 
         sample
@@ -448,11 +498,11 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
     pub fn step_tick_commands(&self, commands: &[GameTickCommand]) {
         let mut ped_ctx = NativeContext::new();
         let ped = if self.invoker.invoke(NativeId::PlayerPedId, &mut ped_ctx) {
-            ped_ctx.result_i32()
+            ped_ctx.result_handle()
         } else {
-            0
+            EntityHandle128::default()
         };
-        if ped == 0 {
+        if !ped.is_valid() {
             let mut st = self.state.lock().unwrap();
             st.tick_count = st.tick_count.saturating_add(1);
             if st.tick_count == 1 || st.tick_count % 120 == 0 {
@@ -464,9 +514,10 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
             return;
         }
 
-        self.ensure_freeroam_unlocked();
+        // Always capture & log live local player coordinates FIRST before any bootstrap mutations
         let fallback = self.cached_local_sample();
         let _ = self.read_local_player_live(fallback);
+        self.ensure_freeroam_unlocked();
         let mut st = self.state.lock().unwrap();
         let mut ctx = NativeContext::new();
 
@@ -515,6 +566,29 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                     }
                 }
                 GameTickCommand::SetNuiFocus { .. } => {}
+                GameTickCommand::TeleportLocal {
+                    position,
+                    heading,
+                    wait_for_idle,
+                } => {
+                    if !*wait_for_idle || st.tracker.is_idle() {
+                        self.apply_local_teleport(&mut ctx, ped, *position, *heading);
+                        st.pending_teleport = None;
+                    } else {
+                        crate::append_log_line(&format!(
+                            "[teleport] queued waiting for OnIdle pos=({:.3}, {:.3}, {:.3}) heading={:?}",
+                            position.x, position.y, position.z, heading
+                        ));
+                        st.pending_teleport = Some((*position, *heading, true));
+                    }
+                }
+            }
+        }
+
+        if let Some((pos, heading, _)) = st.pending_teleport {
+            if st.tracker.is_idle() {
+                self.apply_local_teleport(&mut ctx, ped, pos, heading);
+                st.pending_teleport = None;
             }
         }
 

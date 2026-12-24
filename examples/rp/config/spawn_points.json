@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "game_build": "scarlett-vodka-1.0.2.1",
+  "description": "Persistent SIXM spawn point buffer captured live from GTA VI (RAGE 9 16-byte SIMD ScrVec3).",
+  "spawn_points": [
+    {
+      "id": "spawn_001_jason_safehouse_exterior",
+      "name": "Spawn Point #1 (Default)",
+      "enabled": true,
+      "is_default": true,
+      "position": {
+        "x": -2338.396,
+        "y": -5542.957,
+        "z": 2.922
+      },
+      "heading": 4.20,
+      "heading_unit": "radians",
+      "wait_for_idle": true,
+      "captured_at": "2026-12-25T01:09:35+02:00",
+      "notes": "Verified live in GTA VI 1.0.2.1 (journal#21). Safe exterior ground point near Jason's house."
+    }
+  ]
+}

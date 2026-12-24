@@ -1,6 +1,7 @@
 use sixm_client_core::LocalPlayerSample;
 use sixm_protocol::{
-    DamageEventData, DeathEventData, GameEvent, GameEventKind, HitEventData, SpawnEventData,
+    CharacterStateEventData, DamageEventData, DeathEventData, GameEvent, GameEventKind,
+    HitEventData, SpawnEventData,
 };
 use std::collections::VecDeque;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -29,16 +30,34 @@ impl NativeEventTap for NoopNativeEventTap {
     }
 }
 
+/// Per-tick character animation & physics state flags sampled from RAGE 9 natives.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CharacterStateFlags {
+    pub is_ragdoll: bool,
+    pub is_swimming: bool,
+    pub is_in_air: bool,
+    pub is_still: bool,
+    pub is_stopped: bool,
+    pub is_cutscene: bool,
+}
+
 /// Deterministic per-tick player lifecycle & combat detector (CON-6).
 /// Runs on every `script_tick` sample (`PLAYER_PED_ID`, `GET_ENTITY_COORDS`,
-/// `GET_ENTITY_HEALTH`, `GET_PED_ARMOUR_ON_BODY_PART`) and emits edge-triggered
-/// `GameEvent`s without firing duplicates on steady-state ticks.
+/// `GET_ENTITY_HEALTH`, `GET_PED_ARMOUR_ON_BODY_PART`, `IS_PED_RAGDOLL`,
+/// `IS_PED_SWIMMING`, `IS_ENTITY_IN_AIR`, `IS_PED_STILL`, `IS_PED_STOPPED`)
+/// and emits edge-triggered `GameEvent`s without firing duplicates on steady-state ticks.
 pub struct PlayerLifecycleTracker {
     started: bool,
     last_ped_handle: Option<i32>,
     last_health: u16,
     last_armor: u16,
     is_dead: bool,
+    is_idle: bool,
+    idle_streak: u32,
+    idle_since_ms: Option<i64>,
+    is_ragdoll: bool,
+    is_swimming: bool,
+    is_in_air: bool,
     buffer: VecDeque<GameEvent>,
 }
 
@@ -56,8 +75,18 @@ impl PlayerLifecycleTracker {
             last_health: 0,
             last_armor: 0,
             is_dead: false,
+            is_idle: false,
+            idle_streak: 0,
+            idle_since_ms: None,
+            is_ragdoll: false,
+            is_swimming: false,
+            is_in_air: false,
             buffer: VecDeque::with_capacity(64),
         }
+    }
+
+    pub fn is_idle(&self) -> bool {
+        self.is_idle
     }
 
     pub fn push_event(&mut self, event: GameEvent) {
@@ -85,7 +114,7 @@ impl PlayerLifecycleTracker {
     /// Observes the current tick's local ped handle + health/armor/transform sample
     /// and emits edge-triggered `OnSpawn`, `OnTakeHit`, `OnTakeDamage`, `OnDie`, `OnRespawn`.
     pub fn observe_local_player(&mut self, ped_handle: i32, sample: LocalPlayerSample) {
-        if ped_handle <= 0 {
+        if ped_handle == 0 {
             return;
         }
         let ts = now_unix_ms();
@@ -215,6 +244,103 @@ impl PlayerLifecycleTracker {
                 self.last_health = sample.health;
                 self.last_armor = sample.armor;
             }
+        }
+    }
+
+    /// Observes character animation / movement physics flags and emits edge-triggered
+    /// `OnIdle`, `OnRagdoll`, `OnSwim`, and `OnFly` events.
+    pub fn observe_character_state(
+        &mut self,
+        ped_handle: i32,
+        sample: LocalPlayerSample,
+        flags: CharacterStateFlags,
+    ) {
+        if ped_handle == 0 || self.is_dead {
+            self.idle_streak = 0;
+            self.idle_since_ms = None;
+            self.is_idle = false;
+            return;
+        }
+        let ts = now_unix_ms();
+        let pos = sample.transform.position;
+        let heading = sample.transform.heading;
+
+        if flags.is_ragdoll && !self.is_ragdoll {
+            if let Ok(ev) = GameEvent::with_typed_payload(
+                GameEventKind::OnRagdoll,
+                ts,
+                &CharacterStateEventData {
+                    position: pos,
+                    heading,
+                    state: "ragdoll".into(),
+                    ped_handle,
+                },
+            ) {
+                self.push_event(ev);
+            }
+        }
+        self.is_ragdoll = flags.is_ragdoll;
+
+        if flags.is_swimming && !self.is_swimming {
+            if let Ok(ev) = GameEvent::with_typed_payload(
+                GameEventKind::OnSwim,
+                ts,
+                &CharacterStateEventData {
+                    position: pos,
+                    heading,
+                    state: "swim".into(),
+                    ped_handle,
+                },
+            ) {
+                self.push_event(ev);
+            }
+        }
+        self.is_swimming = flags.is_swimming;
+
+        if flags.is_in_air && !self.is_in_air {
+            if let Ok(ev) = GameEvent::with_typed_payload(
+                GameEventKind::OnFly,
+                ts,
+                &CharacterStateEventData {
+                    position: pos,
+                    heading,
+                    state: "fly".into(),
+                    ped_handle,
+                },
+            ) {
+                self.push_event(ev);
+            }
+        }
+        self.is_in_air = flags.is_in_air;
+
+        let idle_candidate = !flags.is_cutscene
+            && !flags.is_ragdoll
+            && !flags.is_swimming
+            && !flags.is_in_air
+            && (flags.is_still || flags.is_stopped);
+
+        if idle_candidate {
+            self.idle_streak = self.idle_streak.saturating_add(1);
+            let since = *self.idle_since_ms.get_or_insert(ts);
+            if self.idle_streak >= 10 && ts.saturating_sub(since) >= 500 && !self.is_idle {
+                self.is_idle = true;
+                if let Ok(ev) = GameEvent::with_typed_payload(
+                    GameEventKind::OnIdle,
+                    ts,
+                    &CharacterStateEventData {
+                        position: pos,
+                        heading,
+                        state: "idle".into(),
+                        ped_handle,
+                    },
+                ) {
+                    self.push_event(ev);
+                }
+            }
+        } else {
+            self.idle_streak = 0;
+            self.idle_since_ms = None;
+            self.is_idle = false;
         }
     }
 

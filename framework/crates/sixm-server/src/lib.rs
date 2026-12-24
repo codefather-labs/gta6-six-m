@@ -41,6 +41,7 @@ mod tests {
                 transform: EntityTransform::default(),
                 health: 100,
                 armor: 0,
+                auto_spawn_teleported: false,
                 tx,
             },
         );
@@ -77,6 +78,7 @@ mod tests {
                     transform: EntityTransform::default(),
                     health: 100,
                     armor: 0,
+                    auto_spawn_teleported: false,
                     tx,
                 },
             );

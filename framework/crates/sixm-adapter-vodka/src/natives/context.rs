@@ -1,27 +1,43 @@
 use crate::natives::scarlett_1_0_2_1::NativeId;
 use sixm_protocol::Vec3;
 
-/// RAGE 9 script vector layout: each f32 component occupies an 8-byte stack slot.
+/// Binary-verified RAGE 9 (GTA VI 1.0.2.1) 128-bit EntityHandle (`vmovups xmm0`, 2x u64 slots).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct EntityHandle128 {
+    pub lo: u64,
+    pub hi: u64,
+}
+
+impl EntityHandle128 {
+    pub fn is_valid(&self) -> bool {
+        self.lo != 0 || self.hi != 0
+    }
+
+    pub fn low_i32(&self) -> i32 {
+        (self.lo & 0xFFFF_FFFF) as u32 as i32
+    }
+}
+
+/// Binary-verified RAGE 9 (GTA VI 1.0.2.1) 16-byte packed SIMD vector (`vmovups xmm0`).
+/// `GET_ENTITY_COORDS` writes `(x, y, z, w)` packed in 16 bytes; `SET_ENTITY_COORDS_NO_OFFSET`
+/// reads `(x, y, z, w)` packed across 2 consecutive u64 argument slots (`[args+0x10..0x20]`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ScrVec3 {
     pub x: f32,
-    pub _pad0: u32,
     pub y: f32,
-    pub _pad1: u32,
     pub z: f32,
-    pub _pad2: u32,
+    pub _pad: f32,
 }
 
 impl From<Vec3> for ScrVec3 {
     fn from(v: Vec3) -> Self {
         Self {
             x: v.x,
-            _pad0: 0,
             y: v.y,
-            _pad1: 0,
             z: v.z,
-            _pad2: 0,
+            _pad: 0.0,
         }
     }
 }
@@ -113,6 +129,20 @@ impl NativeContext {
         self.push_u64(ptr as usize as u64);
     }
 
+    /// Pushes a 128-bit RAGE 9 `EntityHandle128` across 2 consecutive u64 argument slots.
+    pub fn push_handle(&mut self, h: EntityHandle128) {
+        self.push_u64(h.lo);
+        self.push_u64(h.hi);
+    }
+
+    /// Pushes a 16-byte packed RAGE 9 SIMD `ScrVec3` across 2 consecutive u64 argument slots.
+    pub fn push_vec3(&mut self, v: Vec3) {
+        let lo = (v.x.to_bits() as u64) | ((v.y.to_bits() as u64) << 32);
+        let hi = v.z.to_bits() as u64;
+        self.push_u64(lo);
+        self.push_u64(hi);
+    }
+
     pub fn arg_u64(&self, idx: usize) -> u64 {
         self.args.get(idx).copied().unwrap_or(0)
     }
@@ -127,6 +157,11 @@ impl NativeContext {
 
     pub fn set_return_i32(&mut self, v: i32) {
         self.returns[0] = (v as u32) as u64;
+    }
+
+    pub fn set_return_handle(&mut self, h: EntityHandle128) {
+        self.returns[0] = h.lo;
+        self.returns[1] = h.hi;
     }
 
     pub fn set_return_f32(&mut self, v: f32) {
@@ -150,6 +185,13 @@ impl NativeContext {
 
     pub fn result_i32(&self) -> i32 {
         self.returns[0] as u32 as i32
+    }
+
+    pub fn result_handle(&self) -> EntityHandle128 {
+        EntityHandle128 {
+            lo: self.returns[0],
+            hi: self.returns[1],
+        }
     }
 
     pub fn result_f32(&self) -> f32 {

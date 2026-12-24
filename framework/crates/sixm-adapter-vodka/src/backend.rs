@@ -158,6 +158,17 @@ impl VodkaGameBackend {
                 } => {
                     *self.nui_focus.write().unwrap() = (*has_focus, *has_cursor);
                 }
+                GameTickCommand::TeleportLocal {
+                    position,
+                    heading,
+                    ..
+                } => {
+                    let mut sample = self.local_sample.write().unwrap();
+                    sample.transform.position = *position;
+                    if let Some(h) = heading {
+                        sample.transform.heading = *h;
+                    }
+                }
             }
         }
         if self
@@ -227,5 +238,9 @@ impl GameBackend for VodkaGameBackend {
                 drv.drain_events()
             }))
             .unwrap_or_default()
+    }
+
+    fn teleport_local(&self, position: sixm_protocol::Vec3, heading: Option<f32>, wait_for_idle: bool) {
+        self.queue.push_teleport(position, heading, wait_for_idle);
     }
 }

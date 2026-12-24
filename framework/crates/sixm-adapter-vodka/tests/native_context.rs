@@ -20,10 +20,10 @@ unsafe extern "C" fn mock_get_coords_handler(raw: *mut Gta6NativeCallCtx) {
 
 #[tokio::test]
 async fn verifies_native_context_abi_and_all_scarlett_native_rvas_inside_text() {
-    // 1. Verify exact GTA VI 24-byte Gta6NativeCallCtx, 16-byte NativeContext align, and 24-byte ScrVec3
+    // 1. Verify exact GTA VI 24-byte Gta6NativeCallCtx, 16-byte NativeContext align, and 16-byte packed SIMD ScrVec3
     assert_eq!(std::mem::size_of::<Gta6NativeCallCtx>(), 24);
     assert_eq!(std::mem::align_of::<NativeContext>(), 16);
-    assert_eq!(std::mem::size_of::<ScrVec3>(), 24);
+    assert_eq!(std::mem::size_of::<ScrVec3>(), 16);
 
     // 2. Verify mock extern "C" fn(*mut Gta6NativeCallCtx) round-trip
     let mut ctx = NativeContext::new();

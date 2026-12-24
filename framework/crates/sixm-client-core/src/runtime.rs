@@ -355,6 +355,14 @@ fn apply_server_message<B: GameBackend>(
         ServerMessage::GameEvent(event) => {
             let _ = nui_tx.send(NuiEnvelope::GameEvent { event });
         }
+        ServerMessage::Teleport {
+            position,
+            heading,
+            wait_for_idle,
+            ..
+        } => {
+            backend.teleport_local(position, heading, wait_for_idle);
+        }
         ServerMessage::Error { message, .. } => {
             backend.show_native_notification(&format!("Server Error: {message}"));
         }

@@ -1,4 +1,27 @@
+use serde::Deserialize;
 use sixm_protocol::{AmbientSyncMode, Vec3};
+use std::path::PathBuf;
+
+#[derive(Debug, Deserialize)]
+struct SpawnPointsFile {
+    #[serde(default)]
+    spawn_points: Vec<SpawnPointEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SpawnPointEntry {
+    #[serde(default = "default_true")]
+    enabled: bool,
+    #[serde(default)]
+    is_default: bool,
+    position: Vec3,
+    #[serde(default)]
+    heading: f32,
+}
+
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
@@ -7,6 +30,8 @@ pub struct ServerConfig {
     pub tick_rate_hz: u16,
     pub spatial_cell_size: f32,
     pub default_spawn: Vec3,
+    pub default_spawn_heading: f32,
+    pub auto_teleport_on_idle: bool,
     pub ambient_sync_mode: AmbientSyncMode,
     pub db_path: Option<String>,
     /// Strictly opt-in debug mode (`MULTITOOL_DEBUG_MODE=1`, default false).
@@ -27,10 +52,12 @@ impl Default for ServerConfig {
             tick_rate_hz: 20,
             spatial_cell_size: 150.0,
             default_spawn: Vec3 {
-                x: 0.0,
-                y: 0.0,
-                z: 10.0,
+                x: -2338.396,
+                y: -5542.957,
+                z: 2.922,
             },
+            default_spawn_heading: 4.20,
+            auto_teleport_on_idle: true,
             ambient_sync_mode: AmbientSyncMode::LocalOnly,
             db_path: None,
             debug_mode: false,
@@ -64,6 +91,37 @@ impl ServerConfig {
             if !v.is_empty() {
                 cfg.db_path = Some(v);
             }
+        }
+        // Load persistent spawn point buffer if present (RP_SPAWN_POINTS_FILE or examples/rp/config/spawn_points.json)
+        let candidate_paths: Vec<PathBuf> = std::env::var("RP_SPAWN_POINTS_FILE")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .into_iter()
+            .chain([
+                PathBuf::from("examples/rp/config/spawn_points.json"),
+                PathBuf::from("../examples/rp/config/spawn_points.json"),
+                PathBuf::from(r"D:\gta6\Grand Theft Auto VI\examples\rp\config\spawn_points.json"),
+            ])
+            .collect();
+        for p in candidate_paths {
+            if let Ok(raw) = std::fs::read_to_string(&p) {
+                if let Ok(file) = serde_json::from_str::<SpawnPointsFile>(&raw) {
+                    if let Some(sp) = file
+                        .spawn_points
+                        .iter()
+                        .find(|s| s.enabled && s.is_default)
+                        .or_else(|| file.spawn_points.iter().find(|s| s.enabled))
+                    {
+                        cfg.default_spawn = sp.position;
+                        cfg.default_spawn_heading = sp.heading;
+                        break;
+                    }
+                }
+            }
+        }
+        if let Ok(v) = std::env::var("RP_AUTO_TELEPORT_ON_IDLE") {
+            cfg.auto_teleport_on_idle = v != "0" && !v.eq_ignore_ascii_case("false");
         }
         if let (Ok(x), Ok(y), Ok(z)) = (
             std::env::var("RP_SPAWN_X").and_then(|s| s.parse::<f32>().map_err(|_| std::env::VarError::NotPresent)),

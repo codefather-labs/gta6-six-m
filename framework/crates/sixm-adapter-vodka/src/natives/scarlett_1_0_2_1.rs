@@ -34,6 +34,11 @@ pub enum NativeId {
     ScriptThreadIteratorGetNextThreadId,
     GetNameOfScriptWithThisId,
     TerminateThread,
+    IsPedRagdoll,
+    IsPedSwimming,
+    IsEntityInAir,
+    IsPedStill,
+    IsPedStopped,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -79,6 +84,11 @@ pub const SCARLETT_1_0_2_1_NATIVES: &[NativeEntry] = &[
     NativeEntry { id: NativeId::ScriptThreadIteratorGetNextThreadId, name: "SCRIPT::SCRIPT_THREAD_ITERATOR_GET_NEXT_THREAD_ID", hash: 0x817C8283C31C04E9, rva: 0x0446_1F50 },
     NativeEntry { id: NativeId::GetNameOfScriptWithThisId, name: "SCRIPT::GET_NAME_OF_SCRIPT_WITH_THIS_ID", hash: 0xCA4D7C2F8DB34762, rva: 0x0445_E410 },
     NativeEntry { id: NativeId::TerminateThread, name: "SCRIPT::TERMINATE_THREAD", hash: 0xBF15E5AD7812AD51, rva: 0x0446_8B10 },
+    NativeEntry { id: NativeId::IsPedRagdoll, name: "PED::IS_PED_RAGDOLL", hash: 0xA7E3A4AAB81B1688, rva: 0x04BD_1410 },
+    NativeEntry { id: NativeId::IsPedSwimming, name: "PED::IS_PED_SWIMMING", hash: 0xED6A4B3D621CD89C, rva: 0x04BD_1AB0 },
+    NativeEntry { id: NativeId::IsEntityInAir, name: "ENTITY::IS_ENTITY_IN_AIR", hash: 0xB68DFF497791C813, rva: 0x03C0_DED0 },
+    NativeEntry { id: NativeId::IsPedStill, name: "TASK::IS_PED_STILL", hash: 0x1070FE7F53D6DAC1, rva: 0x044C_0940 },
+    NativeEntry { id: NativeId::IsPedStopped, name: "PED::IS_PED_STOPPED", hash: 0x0B475DEBACF6BB09, rva: 0x04BD_19B0 },
 ];
 
 pub fn lookup_native_rva(id: NativeId) -> Option<u32> {

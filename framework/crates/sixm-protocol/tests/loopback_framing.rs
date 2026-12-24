@@ -124,7 +124,7 @@ async fn game_event_contract_loopback_with_callback() {
 
         verified_kinds += 1;
     }
-    assert_eq!(verified_kinds, 9);
+    assert_eq!(verified_kinds, 13);
 
     maybe_emit_debug_callback(
         "sixm-events-proto",

@@ -6,8 +6,9 @@ use axum::{
         ws::{Message, WebSocket, WebSocketUpgrade},
         State,
     },
+    http::StatusCode,
     response::IntoResponse,
-    routing::get,
+    routing::{get, post},
     Json, Router,
 };
 use chrono::Utc;
@@ -20,7 +21,7 @@ use sixm_protocol::{
     DisconnectEventData, EntityTransform, FrameCodec, GameEvent, GameEventKind, RemoteEntityState,
     ServerMessage, WorldSnapshot, PROTOCOL_VERSION,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{
@@ -42,6 +43,7 @@ pub struct ConnectedSession {
     pub transform: EntityTransform,
     pub health: u16,
     pub armor: u16,
+    pub auto_spawn_teleported: bool,
     pub tx: mpsc::UnboundedSender<ServerMessage>,
 }
 
@@ -577,7 +579,51 @@ impl<S: StoragePort + 'static> RpServerState<S> {
             ClientMessage::GameEvent(ev) => {
                 let ctx = self.event_context_for(session_id);
                 let stamped = self.events.dispatch(&ctx, ev);
+                let is_idle = stamped.kind == GameEventKind::OnIdle;
                 self.broadcast_game_event(stamped);
+
+                // Autonomous spawn-on-idle protocol: on a real player's first OnIdle callback,
+                // automatically teleport them to the configured default spawn point from spawn_points.json.
+                if is_idle && self.config.auto_teleport_on_idle {
+                    let mut sessions = self.sessions.write().unwrap();
+                    if let Some(sess) = sessions.get_mut(&session_id) {
+                        let is_bot = sess
+                            .display_name
+                            .as_deref()
+                            .map(|n| n.to_ascii_lowercase().contains("bot"))
+                            .unwrap_or(false);
+                        if !is_bot && !sess.auto_spawn_teleported {
+                            sess.auto_spawn_teleported = true;
+                            let pos = self.config.default_spawn;
+                            let hdg = self.config.default_spawn_heading;
+                            sess.transform.position = pos;
+                            sess.transform.heading = hdg;
+                            if let Some(cid) = sess.character_id {
+                                let _ = self.domain.update_spatial_position(
+                                    cid,
+                                    sess.transform,
+                                    sess.health,
+                                    sess.armor,
+                                    true,
+                                );
+                            }
+                            let _ = sess.tx.send(ServerMessage::Teleport {
+                                target_entity_id: sess.character_id,
+                                position: pos,
+                                heading: Some(hdg),
+                                wait_for_idle: true,
+                            });
+                            info!(
+                                %session_id,
+                                x = pos.x,
+                                y = pos.y,
+                                z = pos.z,
+                                heading = hdg,
+                                "auto-teleported session to default spawn point on first OnIdle"
+                            );
+                        }
+                    }
+                }
             }
             ClientMessage::Ping { nonce } => {
                 let _ = tx.send(ServerMessage::Pong {
@@ -623,6 +669,182 @@ async fn handle_status<S: StoragePort + 'static>(
     Json(state.status_snapshot())
 }
 
+#[derive(Debug, Serialize)]
+pub struct SessionSummary {
+    pub session_id: Uuid,
+    pub character_id: Option<Uuid>,
+    pub display_name: Option<String>,
+    pub position: sixm_protocol::Vec3,
+    pub heading: f32,
+    pub health: u16,
+    pub armor: u16,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AdminTeleportRequest {
+    #[serde(default)]
+    pub session_id: Option<Uuid>,
+    #[serde(default)]
+    pub entity_id: Option<Uuid>,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    #[serde(default)]
+    pub heading: Option<f32>,
+    #[serde(default)]
+    pub wait_for_idle: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AdminTeleportResponse {
+    pub ok: bool,
+    pub target_session_id: Option<Uuid>,
+    pub target_entity_id: Option<Uuid>,
+    pub position: sixm_protocol::Vec3,
+    pub heading: Option<f32>,
+    pub wait_for_idle: bool,
+    pub message: String,
+}
+
+async fn handle_sessions<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+) -> Json<Vec<SessionSummary>> {
+    let sessions = state.sessions.read().unwrap();
+    let list = sessions
+        .values()
+        .map(|s| SessionSummary {
+            session_id: s.session_id,
+            character_id: s.character_id,
+            display_name: s.display_name.clone(),
+            position: s.transform.position,
+            heading: s.transform.heading,
+            health: s.health,
+            armor: s.armor,
+        })
+        .collect();
+    Json(list)
+}
+
+async fn handle_admin_teleport<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminTeleportRequest>,
+) -> (StatusCode, Json<AdminTeleportResponse>) {
+    let pos = sixm_protocol::Vec3 {
+        x: req.x,
+        y: req.y,
+        z: req.z,
+    };
+
+    let mut sessions = state.sessions.write().unwrap();
+
+    // Locate target session by explicit session_id, entity_id (character_id), display_name,
+    // or fallback to the first non-bot session (or any connected session).
+    let target_sid = if let Some(sid) = req.session_id {
+        sessions.contains_key(&sid).then_some(sid)
+    } else if let Some(eid) = req.entity_id {
+        sessions
+            .values()
+            .find(|s| s.character_id == Some(eid))
+            .map(|s| s.session_id)
+    } else if let Some(ref name) = req.display_name {
+        let q = name.to_ascii_lowercase();
+        sessions
+            .values()
+            .find(|s| {
+                s.display_name
+                    .as_deref()
+                    .map(|n| n.to_ascii_lowercase().contains(&q))
+                    .unwrap_or(false)
+            })
+            .map(|s| s.session_id)
+    } else {
+        // Prefer real player session (no "sixmbot" display name), else first connected
+        sessions
+            .values()
+            .find(|s| {
+                !s.display_name
+                    .as_deref()
+                    .map(|n| n.to_ascii_lowercase().contains("bot"))
+                    .unwrap_or(false)
+            })
+            .or_else(|| sessions.values().next())
+            .map(|s| s.session_id)
+    };
+
+    let Some(sid) = target_sid else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(AdminTeleportResponse {
+                ok: false,
+                target_session_id: None,
+                target_entity_id: req.entity_id,
+                position: pos,
+                heading: req.heading,
+                wait_for_idle: req.wait_for_idle,
+                message: "no matching connected session or entity found".into(),
+            }),
+        );
+    };
+
+    if let Some(sess) = sessions.get_mut(&sid) {
+        sess.transform.position = pos;
+        if let Some(h) = req.heading {
+            sess.transform.heading = h;
+        }
+        if let Some(cid) = sess.character_id {
+            let _ = state.domain.update_spatial_position(
+                cid,
+                sess.transform,
+                sess.health,
+                sess.armor,
+                true,
+            );
+        }
+        let target_eid = sess.character_id;
+        let _ = sess.tx.send(ServerMessage::Teleport {
+            target_entity_id: target_eid,
+            position: pos,
+            heading: req.heading,
+            wait_for_idle: req.wait_for_idle,
+        });
+        info!(
+            %sid,
+            x = pos.x,
+            y = pos.y,
+            z = pos.z,
+            wait_for_idle = req.wait_for_idle,
+            "admin teleport dispatched"
+        );
+        return (
+            StatusCode::OK,
+            Json(AdminTeleportResponse {
+                ok: true,
+                target_session_id: Some(sid),
+                target_entity_id: target_eid,
+                position: pos,
+                heading: req.heading,
+                wait_for_idle: req.wait_for_idle,
+                message: "teleport command dispatched".into(),
+            }),
+        );
+    }
+
+    (
+        StatusCode::NOT_FOUND,
+        Json(AdminTeleportResponse {
+            ok: false,
+            target_session_id: None,
+            target_entity_id: req.entity_id,
+            position: pos,
+            heading: req.heading,
+            wait_for_idle: req.wait_for_idle,
+            message: "session disappeared".into(),
+        }),
+    )
+}
+
 async fn handle_events<S: StoragePort + 'static>(
     State(state): State<Arc<RpServerState<S>>>,
 ) -> Json<EventsSnapshotResponse> {
@@ -655,6 +877,7 @@ async fn handle_ws_connection<S: StoragePort + 'static>(
                 transform: EntityTransform::default(),
                 health: 100,
                 armor: 0,
+                auto_spawn_teleported: false,
                 tx,
             },
         );
@@ -715,6 +938,8 @@ pub fn build_router<S: StoragePort + 'static>(state: Arc<RpServerState<S>>) -> R
         .route("/health", get(handle_health))
         .route("/api/status", get(handle_status::<S>))
         .route("/api/events", get(handle_events::<S>))
+        .route("/api/sessions", get(handle_sessions::<S>))
+        .route("/api/admin/teleport", post(handle_admin_teleport::<S>))
         .route("/ws", get(handle_ws_upgrade::<S>))
         .with_state(state.clone());
 
