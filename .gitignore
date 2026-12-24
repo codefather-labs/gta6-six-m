@@ -28,3 +28,7 @@
 !/.harness/graph/
 /.harness/graph/*
 !/.harness/graph/graph.json
+
+# Local-only autonomous dev launch protocol & runner script (not for remote repo)
+/docs/protocols/sixm-autonomous-launch.md
+/scripts/sixm-autonomous-launch.ps1
