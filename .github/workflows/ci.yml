@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  rust-core:
+    name: Rust Core & Server Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rp-framework
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rp-framework -> target
+      - name: Test game-agnostic crates
+        run: cargo test -p rp-protocol -p rp-domain -p rp-server -p rp-client-core -p rp-adapter-mock
+
+  nui-frontend:
+    name: NUI Overlay (TypeScript / Vite)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rp-framework/rp-nui-ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: rp-framework/rp-nui-ui/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  windows-adapter-build:
+    name: Windows x64 VODKA Adapter (.dll) Build
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: rp-framework
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rp-framework -> target
+      - name: Build release cdylib
+        run: cargo build --release -p rp-adapter-vodka
+      - name: Run adapter unit tests
+        run: cargo test -p rp-adapter-vodka --lib

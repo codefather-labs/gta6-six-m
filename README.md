@@ -1,8 +1,116 @@
-# GTA VI RP Framework
+<div align="center">
 
-A FiveM-inspired, Hexagonal-architecture RP server and client framework for Grand Theft Auto VI.
+![6M — Next-Gen Multiplayer Framework](docs/assets/6m-banner.jpg)
 
-- **Architecture Blueprint:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) & [docs/architecture/overview.md](docs/architecture/overview.md)
-- **Specification:** [docs/spec/README.md](docs/spec/README.md) (`CON-*`, `INV-*`, `P-*`, `IF-*`, `roadmap.md`)
-- **Static RE Notes (Scarlett 1.0.2.1 / VODKA):** [docs/RE_SCARLETT_NOTES.md](docs/RE_SCARLETT_NOTES.md)
-- **Codebase:** `rp-framework/` (Rust workspace + `rp-nui-ui/` presentation-only TypeScript/Vite overlay)
+# 6M — Next-Gen Multiplayer Server Framework for GTA VI
+
+**A clean, Hexagonal-architecture, FiveM-inspired multiplayer framework built in Rust + presentation-only TypeScript NUI.**  
+*Build Roleplay, Freeroam, Racing, Deathmatch, or any custom gamemode — completely decoupled from GTA VI build specifics.*
+
+[![CI](https://github.com/codefather-labs/gta6-rp-server-framework/actions/workflows/ci.yml/badge.svg)](https://github.com/codefather-labs/gta6-rp-server-framework/actions/workflows/ci.yml)
+[![Rust](https://img.shields.io/badge/Rust-2021%20Workspace-orange?logo=rust)](rp-framework/Cargo.toml)
+[![TypeScript](https://img.shields.io/badge/NUI-TypeScript%20%2B%20Vite-3178C6?logo=typescript)](rp-framework/rp-nui-ui/package.json)
+[![License: MIT](https://img.shields.io/badge/License-MIT-38E8FF.svg)](LICENSE)
+[![Architecture](https://img.shields.io/badge/Architecture-Hexagonal%20%2F%20Swappable%20Adapter-FF5EBC)](docs/ARCHITECTURE.md)
+
+[Architecture](docs/ARCHITECTURE.md) · [Design Plans](docs/design/README.md) · [Specifications](docs/spec/README.md) · [Scarlett RE Notes](docs/RE_SCARLETT_NOTES.md) · [Contributing](CONTRIBUTING.md)
+
+</div>
+
+---
+
+## Why 6M?
+
+- **Gamemode-Agnostic Multiplayer Core (`CON-4`)** — Roleplay (`rp-domain`) is only the first gamemode built on top of 6M. The networking, spatial interest management, resource bus, launcher, and `GameBackend` support any server type.
+- **Zero GTA VI Coupling in Server & Client Core (`CON-1`)** — `rp-protocol`, `rp-domain`, `rp-server`, and `rp-client-core` compile and run **100% headlessly** with zero game binaries. Only the thin `rp-adapter-*` driver touches the game process:
+  - **Today (Stage 1):** `rp-adapter-vodka` (`.dll`/`.asi`) targeting the Xbox Series X|S Scarlett (`1.0.2.1`) build under VODKA.
+  - **Future Official PC Release:** Drop in `rp-adapter-pc` against the unchanged `GameBackend` trait — zero rewrites to your server, scripts, or NUI.
+- **Pure Rust Client Backend + Presentation-Only NUI (`CON-3`)** — All client logic (networking, interpolation, state, hooks) runs natively in Rust. Rich FiveM-style overlays (`rp-nui-ui`) are pure HTML/CSS/TypeScript over local WebSocket IPC — never Node.js runtime logic.
+- **Living World Preserved by Default (`CON-4`)** — Street NPCs, traffic, aircraft, helicopters, wildlife, and police/wanted mechanics remain alive like single-player, suppressing **only** story-campaign missions and intro cutscenes.
+- **Headless Multi-Bot Testing Out of the Box** — Spin up a live server + orbiting test bots (`rp-bot`) + NUI overlay + Win32 `LoadLibraryW` DLL harness in seconds without launching GTA VI.
+
+---
+
+## Visual Concept — 6M Launcher & NUI Overlay
+
+| 6M Client Launcher & Server Browser | Launch Pipeline & Transparent In-Game NUI |
+| :---: | :---: |
+| ![6M Client Launcher UI](docs/assets/6m-launcher-ui.jpg) | ![6M Launch & NUI Overlay](docs/assets/6m-nui-overlay.jpg) |
+
+---
+
+## Architecture Overview
+
+```mermaid
+flowchart LR
+    NUI["6M NUI Overlay<br/>(HTML/CSS/TS · WebView2)"] <-->|"Local WS IPC (/nui)<br/>Presentation Only"| CORE["rp-client-core<br/>(Pure Rust Client Backend)"]
+    CORE <-->|"GameBackend Trait<br/>(Swappable)"| ADAPTER["Adapter Driver<br/>• rp-adapter-mock (Tests/Bots)<br/>• rp-adapter-vodka (.asi / Scarlett)<br/>• rp-adapter-pc (Future PC)"]
+    CORE <-->|"rp-protocol (v1 RP6V)<br/>JSON / MsgPack WS"| SERVER["rp-server<br/>(Authoritative Tokio · 20Hz Tick)"]
+    SERVER <-->|"Hexagonal Ports"| DOMAIN["rp-domain + SQLite<br/>(Spatial Grid · ResourceBus · RP Core)"]
+```
+
+---
+
+## Workspace Crates
+
+| Crate / Package | Role | Game Coupling |
+| --- | --- | --- |
+| [`rp-protocol`](rp-framework/crates/rp-protocol) | Versioned wire protocol (`RP6V` v1, JSON + MsgPack framing) & `NuiEnvelope` IPC types | None |
+| [`rp-domain`](rp-framework/crates/rp-domain) | Pure Hexagonal domain core (Accounts, Characters, atomic SQLite Economy/Ledger, Inventory, SpatialGrid, RP Commands, `ResourceBus`) | None |
+| [`rp-server`](rp-framework/crates/rp-server) | Authoritative async Tokio/Axum WebSocket server, 20 Hz spatial snapshots, HTTP status API, env-gated Debug Router | None |
+| [`rp-client-core`](rp-framework/crates/rp-client-core) | Game-agnostic Rust client backend, `GameBackend` trait, entity interpolation, local `/nui` WebSocket IPC | None |
+| [`rp-adapter-mock`](rp-framework/crates/rp-adapter-mock) | Headless `GameBackend` + runnable `rp-bot` CLI spawner (orbiting test bots around spawn) | None |
+| [`rp-launcher`](rp-framework/crates/rp-launcher) | `6m-launcher` — VODKA / VodkaRdna auto-detection, isolated SHA-256 `.asi` staging (`LARP_MODS_DIR_ONLY=1`), NUI static host, `--dev-slice` | Launcher paths only |
+| [`rp-adapter-vodka`](rp-framework/crates/rp-adapter-vodka) | Windows x64 `.dll`/`.asi` mod (`ScarlettDriver`, `BuildFingerprintGuard`, SEH Circuit Breaker, coalesced `Tokio -> GameTick` queue, AOB scanner) | Isolated in `signatures/` |
+| [`rp-nui-ui`](rp-framework/rp-nui-ui) | Presentation-only FiveM-style NUI overlay (RP HUD, color-coded RP chat, Character Select, Inventory, IPC Debug) | None |
+
+---
+
+## Quick Start
+
+### 1. Run All Headless Tests (No GTA VI Required)
+
+```powershell
+cd rp-framework
+cargo test -p rp-protocol -p rp-domain -p rp-server -p rp-client-core -p rp-adapter-mock
+
+cd rp-nui-ui
+npm ci
+npm run typecheck
+npm test
+npm run build
+```
+
+### 2. Build the Release VODKA `.asi` Adapter
+
+```powershell
+cd rp-framework
+cargo build --release -p rp-adapter-vodka
+Copy-Item target\release\rp_adapter_vodka.dll target\release\rp_adapter_vodka.asi -Force
+```
+
+### 3. Launch Vertical Slice #1 (Server + 3 Orbiting Bots + NUI Host + VODKA Staging)
+
+```powershell
+cd rp-framework
+# Dry run (server + 3 bots + NUI host at http://127.0.0.1:7790/ + stages .asi)
+cargo run -p rp-launcher --bin 6m-launcher -- --dev-slice
+
+# Direct launch into GTA VI via VODKA (add --rdna for AMD Radeon)
+cargo run -p rp-launcher --bin 6m-launcher -- --dev-slice --launch-vodka
+```
+
+---
+
+## Documentation
+
+- **[Architecture Blueprint](docs/ARCHITECTURE.md)** & **[Overview](docs/architecture/overview.md)**
+- **[Detailed 4-Contour Design Plans](docs/design/README.md)** — Server/Domain, Client Netcode/OneSync, Scarlett RE/Adapter, 6M Launcher/NUI
+- **[Specifications & Constraints](docs/spec/README.md)** — `CON-1..CON-4`, `INV-1..INV-3`, `P-1..P-2`, `IF-1..IF-3`, [Roadmap](docs/spec/roadmap.md)
+- **[Static RE Notes (Scarlett 1.0.2.1 & VODKA)](docs/RE_SCARLETT_NOTES.md)** — REA-verified PE32+ sections, exports, and hook roadmap
+
+---
+
+## Legal Notice
+
+**This repository contains zero game files, game assets, saves, caches, or proprietary SDK binaries.** You must provide your own legal copy of Grand Theft Auto VI. 6M is an independent open-source project and is not affiliated with or endorsed by Rockstar Games or Take-Two Interactive.
