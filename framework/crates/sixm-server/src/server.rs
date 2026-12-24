@@ -1,5 +1,6 @@
 use crate::config::ServerConfig;
 use crate::debug_router::{debug_routes, DebugGate};
+use crate::events::{EventBus, EventContext, EventsSnapshotResponse};
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
@@ -16,7 +17,8 @@ use rp_domain::{
 };
 use sixm_protocol::{
     decode_frame, encode_frame, negotiate_version, ChatChannel, ChatMessage, ClientMessage,
-    EntityTransform, FrameCodec, RemoteEntityState, ServerMessage, WorldSnapshot, PROTOCOL_VERSION,
+    DisconnectEventData, EntityTransform, FrameCodec, GameEvent, GameEventKind, RemoteEntityState,
+    ServerMessage, WorldSnapshot, PROTOCOL_VERSION,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -46,6 +48,7 @@ pub struct ConnectedSession {
 pub struct RpServerState<S: StoragePort = SqliteStorage> {
     pub config: ServerConfig,
     pub domain: Arc<RpDomainService<S>>,
+    pub events: Arc<EventBus>,
     pub sessions: RwLock<HashMap<Uuid, ConnectedSession>>,
     pub tick_counter: AtomicU64,
     pub debug_gate: Arc<DebugGate>,
@@ -75,6 +78,7 @@ impl<S: StoragePort + 'static> RpServerState<S> {
         Arc::new(Self {
             config,
             domain,
+            events: Arc::new(EventBus::new()),
             sessions: RwLock::new(HashMap::new()),
             tick_counter: AtomicU64::new(0),
             debug_gate,
@@ -205,6 +209,17 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                         tick_rate_hz: self.config.tick_rate_hz,
                         ambient_sync_mode: self.config.ambient_sync_mode,
                     });
+                    let ctx = self.event_context_for(session_id);
+                    let connect_ev = GameEvent::new(
+                        GameEventKind::OnConnect,
+                        Utc::now().timestamp_millis(),
+                        serde_json::json!({
+                            "adapter_name": adapter_name,
+                            "build_tag": build_tag,
+                        }),
+                    );
+                    let stamped = self.events.dispatch(&ctx, connect_ev);
+                    self.broadcast_game_event(stamped);
                 }
                 Err(e) => {
                     let _ = tx.send(ServerMessage::Error {
@@ -559,12 +574,41 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                     });
                 }
             }
+            ClientMessage::GameEvent(ev) => {
+                let ctx = self.event_context_for(session_id);
+                let stamped = self.events.dispatch(&ctx, ev);
+                self.broadcast_game_event(stamped);
+            }
             ClientMessage::Ping { nonce } => {
                 let _ = tx.send(ServerMessage::Pong {
                     nonce,
                     server_time_ms: Utc::now().timestamp_millis(),
                 });
             }
+        }
+    }
+
+    pub fn event_context_for(&self, session_id: Uuid) -> EventContext {
+        let sessions = self.sessions.read().unwrap();
+        if let Some(s) = sessions.get(&session_id) {
+            EventContext {
+                session_id,
+                account_id: s.account_id,
+                character_id: s.character_id,
+            }
+        } else {
+            EventContext {
+                session_id,
+                account_id: None,
+                character_id: None,
+            }
+        }
+    }
+
+    pub fn broadcast_game_event(&self, event: GameEvent) {
+        let sessions = self.sessions.read().unwrap();
+        for s in sessions.values() {
+            let _ = s.tx.send(ServerMessage::GameEvent(event.clone()));
         }
     }
 }
@@ -577,6 +621,12 @@ async fn handle_status<S: StoragePort + 'static>(
     State(state): State<Arc<RpServerState<S>>>,
 ) -> Json<ServerStatusResponse> {
     Json(state.status_snapshot())
+}
+
+async fn handle_events<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+) -> Json<EventsSnapshotResponse> {
+    Json(state.events.snapshot())
 }
 
 async fn handle_ws_upgrade<S: StoragePort + 'static>(
@@ -642,6 +692,21 @@ async fn handle_ws_connection<S: StoragePort + 'static>(
         if let Some(cid) = s.character_id {
             state.domain.remove_from_spatial(cid);
         }
+        let ctx = EventContext {
+            session_id,
+            account_id: s.account_id,
+            character_id: s.character_id,
+        };
+        if let Ok(disc_ev) = GameEvent::with_typed_payload(
+            GameEventKind::OnDisconnect,
+            Utc::now().timestamp_millis(),
+            &DisconnectEventData {
+                reason: "connection_closed".into(),
+            },
+        ) {
+            let stamped = state.events.dispatch(&ctx, disc_ev);
+            state.broadcast_game_event(stamped);
+        }
     }
 }
 
@@ -649,6 +714,7 @@ pub fn build_router<S: StoragePort + 'static>(state: Arc<RpServerState<S>>) -> R
     let mut app = Router::new()
         .route("/health", get(handle_health))
         .route("/api/status", get(handle_status::<S>))
+        .route("/api/events", get(handle_events::<S>))
         .route("/ws", get(handle_ws_upgrade::<S>))
         .with_state(state.clone());
 

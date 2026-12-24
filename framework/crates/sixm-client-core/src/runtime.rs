@@ -3,12 +3,13 @@ use crate::interpolation::interpolate_transform;
 use crate::ipc::{spawn_nui_ipc, NuiIpcHub, RunningNuiIpc};
 use futures_util::{SinkExt, StreamExt};
 use sixm_protocol::{
-    CharacterDto, ClientMessage, EntityTransform, InventoryDto, NuiEnvelope, RemoteEntityState,
-    ServerMessage, PROTOCOL_VERSION,
+    CharacterDto, ClientMessage, EntityTransform, GameEvent, GameEventKind, InventoryDto,
+    NuiEnvelope, RemoteEntityState, ServerMessage, PROTOCOL_VERSION,
 };
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
@@ -60,6 +61,13 @@ impl<B: GameBackend> ClientRuntimeHandle<B> {
         self.cmd_tx.send(msg).map_err(|_| ClientError::Closed)
     }
 
+    pub fn emit_game_event(&self, event: GameEvent) -> Result<(), ClientError> {
+        let _ = self.nui_outbound_tx.send(NuiEnvelope::GameEvent {
+            event: event.clone(),
+        });
+        self.send_server(ClientMessage::GameEvent(event))
+    }
+
     pub fn send_nui(&self, env: NuiEnvelope) {
         let _ = self.nui_outbound_tx.send(env);
     }
@@ -101,7 +109,7 @@ pub async fn start_client_runtime<B: GameBackend>(
         ..Default::default()
     }));
 
-    // Send initial Hello + Authenticate
+    // Send initial Hello + Authenticate + OnStart callback (CON-6)
     let _ = cmd_tx.send(ClientMessage::Hello {
         protocol_version: PROTOCOL_VERSION,
         adapter_name: backend.adapter_name().to_string(),
@@ -111,16 +119,34 @@ pub async fn start_client_runtime<B: GameBackend>(
         username: config.username.clone(),
         token: config.token.clone(),
     });
+    let start_event = GameEvent::new(
+        GameEventKind::OnStart,
+        now_unix_ms(),
+        serde_json::json!({
+            "adapter_name": backend.adapter_name(),
+            "build_tag": backend.build_tag(),
+            "username": config.username,
+        }),
+    );
+    let _ = nui_outbound_tx.send(NuiEnvelope::GameEvent {
+        event: start_event.clone(),
+    });
+    let _ = cmd_tx.send(ClientMessage::GameEvent(start_event));
 
-    // Periodic local player transform pump -> sixm-server
+    // Periodic local player transform & GameBackend event pump -> sixm-server + NUI IPC
     let sync_backend = backend.clone();
     let sync_state = state.clone();
     let sync_tx = cmd_tx.clone();
+    let sync_nui_tx = nui_outbound_tx.clone();
     let interval_ms = (1000 / config.transform_sync_hz.max(1) as u64).max(20);
     let sync_task = tokio::spawn(async move {
         let mut ticker = tokio::time::interval(std::time::Duration::from_millis(interval_ms));
         loop {
             ticker.tick().await;
+            for ev in sync_backend.drain_events() {
+                let _ = sync_nui_tx.send(NuiEnvelope::GameEvent { event: ev.clone() });
+                let _ = sync_tx.send(ClientMessage::GameEvent(ev));
+            }
             let has_char = sync_state.read().unwrap().active_character.is_some();
             if has_char {
                 let sample = sync_backend.read_local_player();
@@ -326,9 +352,19 @@ fn apply_server_message<B: GameBackend>(
                 data: payload,
             });
         }
+        ServerMessage::GameEvent(event) => {
+            let _ = nui_tx.send(NuiEnvelope::GameEvent { event });
+        }
         ServerMessage::Error { message, .. } => {
             backend.show_native_notification(&format!("Server Error: {message}"));
         }
         ServerMessage::Pong { .. } => {}
     }
+}
+
+fn now_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }

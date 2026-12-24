@@ -1,4 +1,5 @@
 use crate::detour::X64TrampolineDetour;
+use crate::events::{NativeEventTap, NoopNativeEventTap, PlayerLifecycleTracker};
 use crate::guard::locate_scarlett_image_base;
 use crate::natives::{DirectRvaNativeInvoker, NativeContext, NativeId, NativeInvoker};
 use crate::queue::GameTickCommand;
@@ -7,7 +8,7 @@ use crate::signatures::scarlett_1_0_2_1::{
     SCRIPT_TICK_RVA,
 };
 use sixm_client_core::LocalPlayerSample;
-use sixm_protocol::{EntityTransform, Vec3};
+use sixm_protocol::{EntityTransform, GameEvent, Vec3};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr};
@@ -45,6 +46,9 @@ pub trait ScarlettDriver: Send + Sync {
     fn is_live_hooked(&self) -> bool;
     fn read_local_sample(&self, fallback: LocalPlayerSample) -> LocalPlayerSample;
     fn apply_tick_commands(&self, commands: &[GameTickCommand]);
+    fn drain_events(&self) -> Vec<GameEvent> {
+        Vec::new()
+    }
 }
 
 pub struct DiagnosticFallbackDriver;
@@ -154,18 +158,20 @@ impl Default for FreeroamBootstrapConfig {
     }
 }
 
-#[derive(Default)]
 struct EngineState {
     freeroam_unlocked: bool,
     terminated_scripts: Vec<String>,
     observed_scripts: Vec<String>,
     remote_slots: HashMap<Uuid, RemotePedSlot>,
     next_synthetic_handle: i32,
+    tracker: PlayerLifecycleTracker,
+    native_tap: Box<dyn NativeEventTap>,
 }
 
 /// Game-tick state machine for `DirectScarlettDriver`, generic over `NativeInvoker`
-/// so the entire local-read, remote-ped streaming, invincibility, and CON-4 campaign-suppression
-/// pipeline is 100% testable headlessly via `MockNativeInvoker` and runs live on `script_tick`.
+/// so the entire local-read, remote-ped streaming, invincibility, event tracking,
+/// and CON-4 campaign-suppression pipeline is 100% testable headlessly via `MockNativeInvoker`
+/// and runs live on `script_tick`.
 pub struct DirectScarlettEngine<I: NativeInvoker> {
     invoker: I,
     config: FreeroamBootstrapConfig,
@@ -178,6 +184,16 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
     }
 
     pub fn with_config(invoker: I, config: FreeroamBootstrapConfig) -> Self {
+        Self::with_config_and_tap(invoker, config, Box::new(NoopNativeEventTap))
+    }
+
+    pub fn with_config_and_tap(
+        invoker: I,
+        config: FreeroamBootstrapConfig,
+        native_tap: Box<dyn NativeEventTap>,
+    ) -> Self {
+        let mut tracker = PlayerLifecycleTracker::new();
+        tracker.record_start("vodka-scarlett", SCARLETT_PROFILE.build_tag);
         Self {
             invoker,
             config,
@@ -187,8 +203,19 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                 observed_scripts: Vec::new(),
                 remote_slots: HashMap::new(),
                 next_synthetic_handle: 1000,
+                tracker,
+                native_tap,
             }),
         }
+    }
+
+    pub fn drain_events(&self) -> Vec<GameEvent> {
+        let mut st = self.state.lock().unwrap();
+        let native_events = st.native_tap.poll_native_events();
+        for ev in native_events {
+            st.tracker.push_event(ev);
+        }
+        st.tracker.drain_events()
     }
 
     /// CON-4 Clean Freeroam Bootstrap:
@@ -356,6 +383,23 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
             let hp = ctx.result_i32().clamp(0, u16::MAX as i32) as u16;
             sample.health = hp;
         }
+
+        ctx.reset();
+        ctx.push_i32(ped);
+        ctx.push_i32(0); // body part 0 (torso/default)
+        if self
+            .invoker
+            .invoke(NativeId::GetPedArmourOnBodyPart, &mut ctx)
+        {
+            let arm = ctx.result_i32().clamp(0, u16::MAX as i32) as u16;
+            sample.armor = arm;
+        }
+
+        self.state
+            .lock()
+            .unwrap()
+            .tracker
+            .observe_local_player(ped, sample);
 
         sample
     }
@@ -607,6 +651,10 @@ impl ScarlettDriver for DirectScarlettDriver {
 
     fn apply_tick_commands(&self, commands: &[GameTickCommand]) {
         self.engine.step_tick_commands(commands);
+    }
+
+    fn drain_events(&self) -> Vec<GameEvent> {
+        self.engine.drain_events()
     }
 }
 

@@ -2,7 +2,9 @@ use futures_util::{SinkExt, StreamExt};
 use sixm_adapter_mock::MockGameBackend;
 use sixm_client_core::{start_client_runtime, ClientConfig, LocalPlayerSample};
 use rp_domain::{RpDomainService, SqliteStorage};
-use sixm_protocol::{ChatChannel, ClientMessage, EntityTransform, NuiEnvelope, Vec3};
+use sixm_protocol::{
+    ChatChannel, ClientMessage, EntityTransform, GameEvent, GameEventKind, NuiEnvelope, Vec3,
+};
 use sixm_server::{spawn_server, RpServerState, ServerConfig};
 use std::sync::Arc;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
@@ -225,4 +227,119 @@ async fn two_mock_clients_sync_via_server_and_drive_nui_ipc() {
     client1.shutdown();
     client2.shutdown();
     server.shutdown();
+}
+
+#[tokio::test]
+async fn mock_game_events_flow_from_backend_to_server_and_nui_with_callback() {
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::accept_async;
+
+    // Spin up a lightweight mocked WS server that records every ClientMessage::GameEvent received
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let received_events: Arc<std::sync::Mutex<Vec<GameEvent>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let srv_events = received_events.clone();
+    let srv_task = tokio::spawn(async move {
+        if let Ok((stream, _)) = listener.accept().await {
+            if let Ok(mut ws) = accept_async(stream).await {
+                while let Some(Ok(Message::Text(txt))) = ws.next().await {
+                    if let Ok(ClientMessage::GameEvent(ev)) =
+                        serde_json::from_str::<ClientMessage>(&txt)
+                    {
+                        srv_events.lock().unwrap().push(ev);
+                    }
+                }
+            }
+        }
+    });
+
+    let backend = Arc::new(MockGameBackend::new(
+        "mock-events",
+        LocalPlayerSample {
+            transform: EntityTransform {
+                position: Vec3 { x: 10.0, y: 20.0, z: 5.0 },
+                heading: 90.0,
+                on_foot: true,
+                ..Default::default()
+            },
+            health: 100,
+            armor: 50,
+        },
+    ));
+
+    let client = start_client_runtime(
+        ClientConfig {
+            server_ws_url: format!("ws://{addr}"),
+            nui_ipc_bind: "127.0.0.1:0".into(),
+            username: "event_tester".into(),
+            token: "tok".into(),
+            transform_sync_hz: 50,
+        },
+        backend.clone(),
+    )
+    .await
+    .unwrap();
+
+    let mut nui_rx = client.subscribe_nui();
+
+    // Drive full gameplay lifecycle: Spawn -> Hit+Damage (non-fatal) -> Fatal Hit+Damage+Die -> Respawn -> Custom
+    backend.simulate_spawn();
+    backend.simulate_hit_and_damage(25, 10);
+    backend.simulate_hit_and_damage(75, 40);
+    backend.simulate_respawn(100, 0);
+    client
+        .emit_game_event(GameEvent::custom(
+            "sixm:zone_entered",
+            999,
+            serde_json::json!({ "zone": "Vice Beach" }),
+        ))
+        .unwrap();
+
+    let mut got_all = false;
+    for _ in 0..40 {
+        let len = received_events.lock().unwrap().len();
+        if len >= 9 {
+            got_all = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(got_all, "expected mocked server to receive all 9 GameEvents");
+
+    let kinds: Vec<GameEventKind> = received_events
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|e| e.kind)
+        .collect();
+    assert!(kinds.contains(&GameEventKind::OnStart));
+    assert!(kinds.contains(&GameEventKind::OnSpawn));
+    assert!(kinds.contains(&GameEventKind::OnTakeHit));
+    assert!(kinds.contains(&GameEventKind::OnTakeDamage));
+    assert!(kinds.contains(&GameEventKind::OnDie));
+    assert!(kinds.contains(&GameEventKind::OnRespawn));
+    assert!(kinds.contains(&GameEventKind::OnCustom));
+
+    // Also verify NUI broadcast channel saw GameEvents
+    let mut nui_event_count = 0usize;
+    while let Ok(env) = nui_rx.try_recv() {
+        if matches!(env, NuiEnvelope::GameEvent { .. }) {
+            nui_event_count += 1;
+        }
+    }
+    assert!(nui_event_count >= 7, "expected NUI IPC to receive drained GameEvents");
+
+    maybe_emit_debug_callback(
+        "sixm-events-client",
+        &format!(
+            "SixM client event pipeline verified: {} GameEvents delivered (OnStart -> OnSpawn -> OnTakeHit -> OnTakeDamage -> OnDie -> OnRespawn -> OnCustom) to server & NUI ({} NUI events)",
+            kinds.len(),
+            nui_event_count
+        ),
+    )
+    .await;
+
+    client.shutdown();
+    srv_task.abort();
 }

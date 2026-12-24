@@ -1,6 +1,6 @@
 ---
 name: Feature Request
-about: Propose a new feature, gamemode API, or architectural improvement for SixM
+about: Propose a new feature, gamemode API, or architectural improvement for SIXM
 title: "[feat]: "
 labels: ["enhancement"]
 ---

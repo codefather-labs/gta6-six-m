@@ -1,6 +1,6 @@
 ---
 name: Bug Report
-about: Report a bug in SixM server, client core, NUI overlay, or VODKA adapter
+about: Report a bug in SIXM server, client core, NUI overlay, or VODKA adapter
 title: "[bug]: "
 labels: ["bug"]
 ---

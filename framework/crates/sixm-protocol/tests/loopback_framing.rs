@@ -1,6 +1,6 @@
 use sixm_protocol::{
     decode_frame, encode_frame, ChatChannel, ChatMessage, ClientMessage, EntityTransform,
-    FrameCodec, ServerMessage, Vec3, PROTOCOL_VERSION,
+    FrameCodec, GameEvent, GameEventKind, NuiEnvelope, ServerMessage, Vec3, PROTOCOL_VERSION,
 };
 use uuid::Uuid;
 
@@ -95,6 +95,42 @@ async fn mocked_loopback_protocol_framing_with_callback() {
         &format!(
             "Loopback protocol framing verified: {} client frames + 1 server broadcast frame (protocol v{})",
             decoded_count, PROTOCOL_VERSION
+        ),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn game_event_contract_loopback_with_callback() {
+    let mut verified_kinds = 0usize;
+    for (idx, kind) in GameEventKind::ALL.iter().enumerate() {
+        let ev = if *kind == GameEventKind::OnCustom {
+            GameEvent::custom("sixm:test_custom", idx as i64, serde_json::json!({ "ok": true }))
+        } else {
+            GameEvent::new(*kind, idx as i64, serde_json::json!({ "seq": idx }))
+        };
+
+        let c_frame = encode_frame(&ClientMessage::GameEvent(ev.clone()), FrameCodec::MsgPack).unwrap();
+        let (_, _, decoded_c): (u16, FrameCodec, ClientMessage) = decode_frame(&c_frame).unwrap();
+        assert_eq!(decoded_c, ClientMessage::GameEvent(ev.clone()));
+
+        let s_frame = encode_frame(&ServerMessage::GameEvent(ev.clone()), FrameCodec::Json).unwrap();
+        let (_, _, decoded_s): (u16, FrameCodec, ServerMessage) = decode_frame(&s_frame).unwrap();
+        assert_eq!(decoded_s, ServerMessage::GameEvent(ev.clone()));
+
+        let nui_raw = serde_json::to_string(&NuiEnvelope::GameEvent { event: ev.clone() }).unwrap();
+        let decoded_nui: NuiEnvelope = serde_json::from_str(&nui_raw).unwrap();
+        assert_eq!(decoded_nui, NuiEnvelope::GameEvent { event: ev });
+
+        verified_kinds += 1;
+    }
+    assert_eq!(verified_kinds, 9);
+
+    maybe_emit_debug_callback(
+        "sixm-events-proto",
+        &format!(
+            "SixM GameEvent protocol verified: all {} GameEventKind variants round-tripped via ClientMessage (MsgPack), ServerMessage (JSON), and NuiEnvelope",
+            verified_kinds
         ),
     )
     .await;

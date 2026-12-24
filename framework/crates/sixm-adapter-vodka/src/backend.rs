@@ -3,7 +3,7 @@ use crate::guard::CircuitBreaker;
 use crate::queue::{GameTickCommand, TickCommandQueue};
 use crate::signatures::scarlett_1_0_2_1::SCARLETT_PROFILE;
 use sixm_client_core::{GameBackend, LocalPlayerSample};
-use sixm_protocol::EntityTransform;
+use sixm_protocol::{EntityTransform, GameEvent};
 use std::collections::HashMap;
 use std::sync::RwLock;
 use uuid::Uuid;
@@ -196,5 +196,12 @@ impl GameBackend for VodkaGameBackend {
 
     fn show_native_notification(&self, text: &str) {
         tracing::info!(target: "sixm_adapter_vodka", "native_notification: {text}");
+    }
+
+    fn drain_events(&self) -> Vec<GameEvent> {
+        let driver = &self.driver;
+        self.breaker
+            .run_guarded(std::panic::AssertUnwindSafe(|| driver.drain_events()))
+            .unwrap_or_default()
     }
 }

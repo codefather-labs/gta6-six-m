@@ -137,6 +137,12 @@ function render(): void {
         </section>`
           : ""
       }
+
+      <footer class="sixm-credit" aria-label="Developer Credit">
+        <span>SIXM Framework</span>
+        <span class="dot">·</span>
+        <a href="https://codefather.dev" target="_blank" rel="noopener noreferrer">codefather.dev</a>
+      </footer>
     </div>
   `;
 

@@ -1,14 +1,34 @@
 use sixm_adapter_vodka::driver::{DirectScarlettEngine, FreeroamBootstrapConfig, RemotePedSlot};
+use sixm_adapter_vodka::events::NativeEventTap;
 use sixm_adapter_vodka::natives::{NativeContext, NativeId, NativeInvoker};
 use sixm_adapter_vodka::queue::GameTickCommand;
 use sixm_client_core::LocalPlayerSample;
-use sixm_protocol::{EntityTransform, Vec3};
+use sixm_protocol::{DamageEventData, EntityTransform, GameEvent, GameEventKind, Vec3};
 use std::ffi::CString;
 use std::sync::{
-    atomic::{AtomicBool, AtomicUsize, Ordering},
-    Mutex,
+    atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering},
+    Arc, Mutex,
 };
 use uuid::Uuid;
+
+async fn maybe_emit_debug_callback(label: &str, text: &str) {
+    let debug_on = std::env::var("MULTITOOL_DEBUG_MODE").unwrap_or_default() == "1";
+    let Ok(url) = std::env::var("MULTITOOL_CALLBACK_URL") else {
+        return;
+    };
+    if !debug_on || url.is_empty() {
+        return;
+    }
+    let body = serde_json::json!({
+        "uuid": Uuid::new_v4().to_string(),
+        "type": "notification",
+        "label": label,
+        "text": text,
+    });
+    let client = reqwest::Client::new();
+    let resp = client.post(&url).json(&body).send().await;
+    assert!(resp.is_ok(), "failed to post debug callback to {url}: {resp:?}");
+}
 
 struct MockNativeInvoker {
     model_ready: AtomicBool,
@@ -135,4 +155,134 @@ async fn direct_scarlett_engine_drives_invincible_freeroam_campaign_filter_and_b
     }]);
     engine.step_tick_commands(&[GameTickCommand::DespawnRemote { entity_id: bot_id }]);
     assert!(engine.slot_state(&bot_id).is_none());
+}
+
+struct DynamicPlayerMock {
+    ped: Arc<AtomicI32>,
+    health: Arc<AtomicI32>,
+    armor: Arc<AtomicI32>,
+}
+
+impl NativeInvoker for DynamicPlayerMock {
+    fn invoke(&self, id: NativeId, ctx: &mut NativeContext) -> bool {
+        match id {
+            NativeId::PlayerPedId => ctx.set_return_i32(self.ped.load(Ordering::SeqCst)),
+            NativeId::GetEntityCoords => ctx.set_return_vec3(Vec3 {
+                x: 10.0,
+                y: 20.0,
+                z: 5.0,
+            }),
+            NativeId::GetEntityHeading => ctx.set_return_f32(90.0),
+            NativeId::GetEntityHealth => ctx.set_return_i32(self.health.load(Ordering::SeqCst)),
+            NativeId::GetPedArmourOnBodyPart => {
+                ctx.set_return_i32(self.armor.load(Ordering::SeqCst))
+            }
+            _ => {}
+        }
+        true
+    }
+}
+
+struct MockNativeTap {
+    emitted: AtomicBool,
+}
+
+impl NativeEventTap for MockNativeTap {
+    fn tap_name(&self) -> &'static str {
+        "mock-rage9-tap"
+    }
+
+    fn poll_native_events(&self) -> Vec<GameEvent> {
+        if !self.emitted.swap(true, Ordering::SeqCst) {
+            vec![GameEvent::custom(
+                "rage9:native_queue_probe",
+                1234,
+                serde_json::json!({ "source": "fwEvent" }),
+            )]
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+#[tokio::test]
+async fn hybrid_event_tracker_emits_start_spawn_hit_damage_die_respawn_without_duplicates() {
+    let ped = Arc::new(AtomicI32::new(42));
+    let health = Arc::new(AtomicI32::new(100));
+    let armor = Arc::new(AtomicI32::new(50));
+
+    let engine = DirectScarlettEngine::with_config_and_tap(
+        DynamicPlayerMock {
+            ped: ped.clone(),
+            health: health.clone(),
+            armor: armor.clone(),
+        },
+        FreeroamBootstrapConfig::default(),
+        Box::new(MockNativeTap {
+            emitted: AtomicBool::new(false),
+        }),
+    );
+
+    // Tick 1: first ped read -> OnStart + OnSpawn + native tap custom event
+    let _ = engine.read_local_player_live(LocalPlayerSample::default());
+    let e1 = engine.drain_events();
+    let k1: Vec<GameEventKind> = e1.iter().map(|e| e.kind).collect();
+    assert_eq!(
+        k1,
+        vec![
+            GameEventKind::OnStart,
+            GameEventKind::OnSpawn,
+            GameEventKind::OnCustom,
+        ]
+    );
+
+    // Tick 2: steady-state -> ZERO duplicate events!
+    let _ = engine.read_local_player_live(LocalPlayerSample::default());
+    assert!(engine.drain_events().is_empty());
+
+    // Tick 3: non-fatal hit (HP 100->80, Armor 50->35) -> OnTakeHit + OnTakeDamage (fatal=false)
+    health.store(80, Ordering::SeqCst);
+    armor.store(35, Ordering::SeqCst);
+    let _ = engine.read_local_player_live(LocalPlayerSample::default());
+    let e3 = engine.drain_events();
+    assert_eq!(e3.len(), 2);
+    assert_eq!(e3[0].kind, GameEventKind::OnTakeHit);
+    assert_eq!(e3[1].kind, GameEventKind::OnTakeDamage);
+    let dmg: DamageEventData = serde_json::from_value(e3[1].payload.clone()).unwrap();
+    assert_eq!(dmg.health_loss, 20);
+    assert_eq!(dmg.armor_loss, 15);
+    assert!(!dmg.fatal);
+
+    // Tick 4: fatal hit (HP 80->0, Armor 35->0) -> OnTakeHit + OnTakeDamage (fatal=true) + OnDie
+    health.store(0, Ordering::SeqCst);
+    armor.store(0, Ordering::SeqCst);
+    let _ = engine.read_local_player_live(LocalPlayerSample::default());
+    let e4 = engine.drain_events();
+    let k4: Vec<GameEventKind> = e4.iter().map(|e| e.kind).collect();
+    assert_eq!(
+        k4,
+        vec![
+            GameEventKind::OnTakeHit,
+            GameEventKind::OnTakeDamage,
+            GameEventKind::OnDie,
+        ]
+    );
+
+    // Tick 5: stay dead -> ZERO duplicate OnDie!
+    let _ = engine.read_local_player_live(LocalPlayerSample::default());
+    assert!(engine.drain_events().is_empty());
+
+    // Tick 6: respawn (HP 0->100) -> OnRespawn
+    ped.store(43, Ordering::SeqCst);
+    health.store(100, Ordering::SeqCst);
+    let _ = engine.read_local_player_live(LocalPlayerSample::default());
+    let e6 = engine.drain_events();
+    assert_eq!(e6.len(), 1);
+    assert_eq!(e6[0].kind, GameEventKind::OnRespawn);
+
+    maybe_emit_debug_callback(
+        "sixm-events-vodka",
+        "SixM vodka hybrid event detector verified: OnStart -> OnSpawn -> OnCustom(tap) -> steady(0) -> OnTakeHit/OnTakeDamage -> fatal OnDie -> OnRespawn",
+    )
+    .await;
 }

@@ -1,6 +1,6 @@
 # Example Gamemode: Roleplay (`examples/rp`)
 
-This crate (`rp-domain`) is the **first reference gamemode** built on top of the gamemode-agnostic **SixM** multiplayer framework (`framework/`).
+This crate (`rp-domain`) is the **first reference gamemode** built on top of the gamemode-agnostic **SIXM** multiplayer framework (`framework/`).
 
 - **100% decoupled from GTA VI / Scarlett / VODKA (`CON-1`, `CON-4`)**
 - Demonstrates Accounts, Characters, atomic SQLite Economy/Ledger, weight-limited Inventory, Jobs/Factions, Spatial Interest Grid, RP Chat/Commands (`/me`, `/do`, `/ooc`, `/pm`, `/pay`, `/setjob`), and FiveM-style `ResourceBus`.

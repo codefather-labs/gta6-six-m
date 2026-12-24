@@ -1,9 +1,13 @@
 pub mod bot;
 
 use sixm_client_core::{GameBackend, LocalPlayerSample};
-use sixm_protocol::EntityTransform;
+use sixm_protocol::{
+    DamageEventData, DeathEventData, EntityTransform, GameEvent, GameEventKind, HitEventData,
+    SpawnEventData,
+};
 use std::collections::HashMap;
 use std::sync::RwLock;
+use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 #[derive(Debug, Clone)]
@@ -24,6 +28,7 @@ pub struct MockGameBackend {
     remotes: RwLock<HashMap<Uuid, MockRemoteEntity>>,
     notifications: RwLock<Vec<String>>,
     nui_focus: RwLock<(bool, bool)>,
+    pending_events: RwLock<Vec<GameEvent>>,
 }
 
 impl MockGameBackend {
@@ -34,6 +39,111 @@ impl MockGameBackend {
             remotes: RwLock::new(HashMap::new()),
             notifications: RwLock::new(Vec::new()),
             nui_focus: RwLock::new((false, false)),
+            pending_events: RwLock::new(Vec::new()),
+        }
+    }
+
+    pub fn push_event(&self, event: GameEvent) {
+        self.pending_events.write().unwrap().push(event);
+    }
+
+    pub fn simulate_spawn(&self) {
+        let local = *self.local.read().unwrap();
+        if let Ok(ev) = GameEvent::with_typed_payload(
+            GameEventKind::OnSpawn,
+            now_unix_ms(),
+            &SpawnEventData {
+                position: local.transform.position,
+                heading: local.transform.heading,
+                health: local.health,
+                armor: local.armor,
+                ped_handle: 1,
+            },
+        ) {
+            self.push_event(ev);
+        }
+    }
+
+    pub fn simulate_hit_and_damage(&self, health_loss: u16, armor_loss: u16) {
+        let mut local = self.local.write().unwrap();
+        let prev_health = local.health;
+        let prev_armor = local.armor;
+        let actual_armor_loss = armor_loss.min(prev_armor);
+        let actual_health_loss = health_loss.min(prev_health);
+        local.armor = prev_armor.saturating_sub(actual_armor_loss);
+        local.health = prev_health.saturating_sub(actual_health_loss);
+        let fatal = prev_health > 0 && local.health == 0;
+        let pos = local.transform.position;
+        let new_health = local.health;
+        let new_armor = local.armor;
+        drop(local);
+
+        let ts = now_unix_ms();
+        let total = actual_health_loss.saturating_add(actual_armor_loss);
+        if total > 0 {
+            if let Ok(hit) = GameEvent::with_typed_payload(
+                GameEventKind::OnTakeHit,
+                ts,
+                &HitEventData {
+                    total_damage: total,
+                    new_health,
+                    new_armor,
+                    position: pos,
+                    body_part: 0,
+                },
+            ) {
+                self.push_event(hit);
+            }
+            if let Ok(dmg) = GameEvent::with_typed_payload(
+                GameEventKind::OnTakeDamage,
+                ts,
+                &DamageEventData {
+                    health_loss: actual_health_loss,
+                    armor_loss: actual_armor_loss,
+                    new_health,
+                    new_armor,
+                    fatal,
+                    position: pos,
+                },
+            ) {
+                self.push_event(dmg);
+            }
+            if fatal {
+                if let Ok(die) = GameEvent::with_typed_payload(
+                    GameEventKind::OnDie,
+                    ts,
+                    &DeathEventData {
+                        position: pos,
+                        last_health: prev_health,
+                        last_armor: prev_armor,
+                    },
+                ) {
+                    self.push_event(die);
+                }
+            }
+        }
+    }
+
+    pub fn simulate_respawn(&self, health: u16, armor: u16) {
+        let mut local = self.local.write().unwrap();
+        local.health = health;
+        local.armor = armor;
+        let pos = local.transform.position;
+        let heading = local.transform.heading;
+        drop(local);
+
+        if let Ok(ev) = GameEvent::with_typed_payload(
+            GameEventKind::OnRespawn,
+            now_unix_ms(),
+            &SpawnEventData {
+                position: pos,
+                heading,
+                health,
+                armor,
+                ped_handle: 2,
+            },
+        ) {
+            self.push_event(ev);
         }
     }
 
@@ -107,6 +217,18 @@ impl GameBackend for MockGameBackend {
     fn show_native_notification(&self, text: &str) {
         self.notifications.write().unwrap().push(text.to_string());
     }
+
+    fn drain_events(&self) -> Vec<GameEvent> {
+        let mut guard = self.pending_events.write().unwrap();
+        std::mem::take(&mut *guard)
+    }
+}
+
+fn now_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 #[cfg(test)]

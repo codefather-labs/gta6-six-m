@@ -1,6 +1,7 @@
 pub mod backend;
 pub mod detour;
 pub mod driver;
+pub mod events;
 pub mod guard;
 pub mod natives;
 pub mod queue;

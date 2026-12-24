@@ -222,6 +222,154 @@ pub struct WorldSnapshot {
     pub entities: Vec<RemoteEntityState>,
 }
 
+/// Core gamemode-agnostic lifecycle & gameplay callback kinds (CON-6).
+/// Extensible via `GameEventKind::OnCustom` (`custom_name` + JSON `payload`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GameEventKind {
+    OnStart,
+    OnConnect,
+    OnDisconnect,
+    OnSpawn,
+    OnDie,
+    OnRespawn,
+    OnTakeHit,
+    OnTakeDamage,
+    OnCustom,
+}
+
+impl GameEventKind {
+    pub const ALL: &'static [GameEventKind] = &[
+        GameEventKind::OnStart,
+        GameEventKind::OnConnect,
+        GameEventKind::OnDisconnect,
+        GameEventKind::OnSpawn,
+        GameEventKind::OnDie,
+        GameEventKind::OnRespawn,
+        GameEventKind::OnTakeHit,
+        GameEventKind::OnTakeDamage,
+        GameEventKind::OnCustom,
+    ];
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            GameEventKind::OnStart => "on_start",
+            GameEventKind::OnConnect => "on_connect",
+            GameEventKind::OnDisconnect => "on_disconnect",
+            GameEventKind::OnSpawn => "on_spawn",
+            GameEventKind::OnDie => "on_die",
+            GameEventKind::OnRespawn => "on_respawn",
+            GameEventKind::OnTakeHit => "on_take_hit",
+            GameEventKind::OnTakeDamage => "on_take_damage",
+            GameEventKind::OnCustom => "on_custom",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SpawnEventData {
+    pub position: Vec3,
+    pub heading: f32,
+    pub health: u16,
+    pub armor: u16,
+    #[serde(default)]
+    pub ped_handle: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HitEventData {
+    pub total_damage: u16,
+    pub new_health: u16,
+    pub new_armor: u16,
+    pub position: Vec3,
+    #[serde(default)]
+    pub body_part: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DamageEventData {
+    pub health_loss: u16,
+    pub armor_loss: u16,
+    pub new_health: u16,
+    pub new_armor: u16,
+    pub fatal: bool,
+    pub position: Vec3,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeathEventData {
+    pub position: Vec3,
+    pub last_health: u16,
+    pub last_armor: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DisconnectEventData {
+    pub reason: String,
+}
+
+/// Game-independent callback/event envelope routed across Game Adapter -> Client Core -> Server -> NUI (CON-6).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GameEvent {
+    pub event_id: Uuid,
+    pub kind: GameEventKind,
+    #[serde(default)]
+    pub custom_name: Option<String>,
+    #[serde(default)]
+    pub source_session_id: Option<Uuid>,
+    #[serde(default)]
+    pub source_character_id: Option<Uuid>,
+    pub timestamp_ms: i64,
+    #[serde(default)]
+    pub payload: serde_json::Value,
+}
+
+impl GameEvent {
+    pub fn new(kind: GameEventKind, timestamp_ms: i64, payload: serde_json::Value) -> Self {
+        Self {
+            event_id: Uuid::new_v4(),
+            kind,
+            custom_name: None,
+            source_session_id: None,
+            source_character_id: None,
+            timestamp_ms,
+            payload,
+        }
+    }
+
+    pub fn with_typed_payload<T: Serialize>(
+        kind: GameEventKind,
+        timestamp_ms: i64,
+        data: &T,
+    ) -> Result<Self, serde_json::Error> {
+        Ok(Self::new(kind, timestamp_ms, serde_json::to_value(data)?))
+    }
+
+    pub fn custom(
+        name: impl Into<String>,
+        timestamp_ms: i64,
+        payload: serde_json::Value,
+    ) -> Self {
+        Self {
+            event_id: Uuid::new_v4(),
+            kind: GameEventKind::OnCustom,
+            custom_name: Some(name.into()),
+            source_session_id: None,
+            source_character_id: None,
+            timestamp_ms,
+            payload,
+        }
+    }
+
+    pub fn event_name(&self) -> &str {
+        if self.kind == GameEventKind::OnCustom {
+            self.custom_name.as_deref().unwrap_or("on_custom")
+        } else {
+            self.kind.as_str()
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMessage {
@@ -254,6 +402,7 @@ pub enum ClientMessage {
         event: String,
         payload: serde_json::Value,
     },
+    GameEvent(GameEvent),
     Ping {
         nonce: u64,
     },
@@ -290,6 +439,7 @@ pub enum ServerMessage {
         event: String,
         payload: serde_json::Value,
     },
+    GameEvent(GameEvent),
     Error {
         code: String,
         message: String,
@@ -326,6 +476,10 @@ pub enum NuiEnvelope {
         resource: String,
         action: String,
         data: serde_json::Value,
+    },
+    /// Rust -> NUI: game lifecycle / combat / custom callback event (CON-6)
+    GameEvent {
+        event: GameEvent,
     },
     /// NUI -> Rust: player submitted chat/command from overlay
     SubmitChat {
@@ -451,5 +605,80 @@ mod tests {
         let raw = serde_json::to_string(&env).unwrap();
         let parsed: NuiEnvelope = serde_json::from_str(&raw).unwrap();
         assert_eq!(env, parsed);
+    }
+
+    #[test]
+    fn game_event_all_kinds_roundtrip_json_and_msgpack() {
+        let pos = Vec3 {
+            x: 100.0,
+            y: -200.0,
+            z: 25.5,
+        };
+        let samples = vec![
+            GameEvent::new(GameEventKind::OnStart, 1, serde_json::json!({ "adapter": "sixm-adapter-vodka" })),
+            GameEvent::new(GameEventKind::OnConnect, 2, serde_json::json!({ "username": "jason" })),
+            GameEvent::with_typed_payload(
+                GameEventKind::OnDisconnect,
+                3,
+                &DisconnectEventData { reason: "quit".into() },
+            )
+            .unwrap(),
+            GameEvent::with_typed_payload(
+                GameEventKind::OnSpawn,
+                4,
+                &SpawnEventData { position: pos, heading: 90.0, health: 100, armor: 50, ped_handle: 42 },
+            )
+            .unwrap(),
+            GameEvent::with_typed_payload(
+                GameEventKind::OnTakeHit,
+                5,
+                &HitEventData { total_damage: 15, new_health: 100, new_armor: 35, position: pos, body_part: 0 },
+            )
+            .unwrap(),
+            GameEvent::with_typed_payload(
+                GameEventKind::OnTakeDamage,
+                6,
+                &DamageEventData { health_loss: 20, armor_loss: 5, new_health: 80, new_armor: 30, fatal: false, position: pos },
+            )
+            .unwrap(),
+            GameEvent::with_typed_payload(
+                GameEventKind::OnDie,
+                7,
+                &DeathEventData { position: pos, last_health: 80, last_armor: 30 },
+            )
+            .unwrap(),
+            GameEvent::with_typed_payload(
+                GameEventKind::OnRespawn,
+                8,
+                &SpawnEventData { position: pos, heading: 0.0, health: 100, armor: 0, ped_handle: 43 },
+            )
+            .unwrap(),
+            GameEvent::custom("player:bank_heist_started", 9, serde_json::json!({ "vault": "vice_central" })),
+        ];
+        assert_eq!(samples.len(), GameEventKind::ALL.len());
+
+        for ev in samples {
+            // ClientMessage round-trip (JSON + MsgPack)
+            let c_msg = ClientMessage::GameEvent(ev.clone());
+            let c_json = encode_frame(&c_msg, FrameCodec::Json).unwrap();
+            let (_, _, c_dec_json): (u16, FrameCodec, ClientMessage) = decode_frame(&c_json).unwrap();
+            assert_eq!(c_dec_json, c_msg);
+
+            let c_mp = encode_frame(&c_msg, FrameCodec::MsgPack).unwrap();
+            let (_, _, c_dec_mp): (u16, FrameCodec, ClientMessage) = decode_frame(&c_mp).unwrap();
+            assert_eq!(c_dec_mp, c_msg);
+
+            // ServerMessage round-trip (MsgPack)
+            let s_msg = ServerMessage::GameEvent(ev.clone());
+            let s_mp = encode_frame(&s_msg, FrameCodec::MsgPack).unwrap();
+            let (_, _, s_dec): (u16, FrameCodec, ServerMessage) = decode_frame(&s_mp).unwrap();
+            assert_eq!(s_dec, s_msg);
+
+            // NuiEnvelope round-trip (JSON)
+            let nui = NuiEnvelope::GameEvent { event: ev.clone() };
+            let nui_raw = serde_json::to_string(&nui).unwrap();
+            let nui_dec: NuiEnvelope = serde_json::from_str(&nui_raw).unwrap();
+            assert_eq!(nui_dec, nui);
+        }
     }
 }

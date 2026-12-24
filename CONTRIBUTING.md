@@ -1,6 +1,6 @@
-# Contributing to SixM
+# Contributing to SIXM
 
-Thank you for your interest in contributing to **SixM** — the open-source, Hexagonal-architecture multiplayer framework for Grand Theft Auto VI!
+Thank you for your interest in contributing to **SIXM** — the open-source, Hexagonal-architecture multiplayer framework for Grand Theft Auto VI!
 
 ## Architectural Guardrails (Must Follow)
 

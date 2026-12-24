@@ -1,11 +1,16 @@
 use futures_util::{SinkExt, StreamExt};
 use rp_domain::{RpDomainService, SqliteStorage};
 use sixm_protocol::{
-    ChatChannel, ClientMessage, EntityTransform, ServerMessage, Vec3, PROTOCOL_VERSION,
+    ChatChannel, ClientMessage, DamageEventData, DeathEventData, EntityTransform, GameEvent,
+    GameEventKind, HitEventData, ServerMessage, SpawnEventData, Vec3, PROTOCOL_VERSION,
 };
 use sixm_server::{spawn_server, DebugStatus, RpServerState, ServerConfig};
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
+use uuid::Uuid;
 
 async fn send_json(
     ws: &mut tokio_tungstenite::WebSocketStream<
@@ -238,5 +243,171 @@ async fn live_server_two_clients_sync_commands_and_debug_router() {
 
     // Give callback HTTP POST a brief moment to complete before shutting down
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    running.shutdown();
+}
+
+#[tokio::test]
+async fn server_event_bus_dispatches_authoritative_lifecycle_and_custom_callbacks() {
+    let storage = Arc::new(SqliteStorage::open_in_memory().unwrap());
+    let domain = Arc::new(RpDomainService::new(storage, 150.0));
+
+    let mut cfg = ServerConfig::from_env();
+    cfg.bind_addr = "127.0.0.1:0".into();
+    cfg.tick_rate_hz = 20;
+    cfg.debug_mode = false;
+    cfg.step_debug = false;
+
+    let state = RpServerState::new(cfg, domain);
+
+    // Subscribe gamemode-agnostic callbacks via EventBus (CON-6)
+    let connect_hits = Arc::new(AtomicUsize::new(0));
+    let disconnect_hits = Arc::new(AtomicUsize::new(0));
+    let die_hits = Arc::new(AtomicUsize::new(0));
+    let custom_hits = Arc::new(AtomicUsize::new(0));
+    let any_hits = Arc::new(AtomicUsize::new(0));
+
+    {
+        let c = connect_hits.clone();
+        state.events.on(GameEventKind::OnConnect, move |_ctx, _ev| {
+            c.fetch_add(1, Ordering::SeqCst);
+        });
+        let d = disconnect_hits.clone();
+        state
+            .events
+            .on(GameEventKind::OnDisconnect, move |_ctx, _ev| {
+                d.fetch_add(1, Ordering::SeqCst);
+            });
+        let die = die_hits.clone();
+        state.events.on(GameEventKind::OnDie, move |_ctx, _ev| {
+            die.fetch_add(1, Ordering::SeqCst);
+        });
+        let cust = custom_hits.clone();
+        state
+            .events
+            .on_custom("sixm:robbery_alarm", move |_ctx, _ev| {
+                cust.fetch_add(1, Ordering::SeqCst);
+            });
+        let any = any_hits.clone();
+        state.events.on_any(move |_ctx, _ev| {
+            any.fetch_add(1, Ordering::SeqCst);
+        });
+    }
+
+    let running = spawn_server(state.clone()).await.unwrap();
+    let base_http = format!("http://{}", running.addr);
+    let ws_url = format!("ws://{}/ws", running.addr);
+
+    let (mut ws1, _) = connect_async(&ws_url).await.unwrap();
+    let (mut ws2, _) = connect_async(&ws_url).await.unwrap();
+
+    for ws in [&mut ws1, &mut ws2] {
+        send_json(
+            ws,
+            &ClientMessage::Hello {
+                protocol_version: PROTOCOL_VERSION,
+                adapter_name: "vodka-scarlett".into(),
+                build_tag: "1.0.2.1".into(),
+            },
+        )
+        .await;
+        recv_matching(ws, |m| matches!(m, ServerMessage::Welcome { .. })).await;
+    }
+
+    // Client 1 sends spoofed source_session_id — server MUST overwrite with real session_id!
+    let spoofed_id = Uuid::new_v4();
+    let pos = Vec3 { x: 12.0, y: 34.0, z: 5.0 };
+
+    let mut events_to_send = vec![
+        GameEvent::new(GameEventKind::OnStart, 1, serde_json::json!({})),
+        GameEvent::with_typed_payload(
+            GameEventKind::OnSpawn,
+            2,
+            &SpawnEventData { position: pos, heading: 90.0, health: 100, armor: 50, ped_handle: 42 },
+        )
+        .unwrap(),
+        GameEvent::with_typed_payload(
+            GameEventKind::OnTakeHit,
+            3,
+            &HitEventData { total_damage: 100, new_health: 0, new_armor: 50, position: pos, body_part: 0 },
+        )
+        .unwrap(),
+        GameEvent::with_typed_payload(
+            GameEventKind::OnTakeDamage,
+            4,
+            &DamageEventData { health_loss: 100, armor_loss: 0, new_health: 0, new_armor: 50, fatal: true, position: pos },
+        )
+        .unwrap(),
+        GameEvent::with_typed_payload(
+            GameEventKind::OnDie,
+            5,
+            &DeathEventData { position: pos, last_health: 100, last_armor: 50 },
+        )
+        .unwrap(),
+        GameEvent::custom("sixm:robbery_alarm", 6, serde_json::json!({ "shop": "ocean_beach" })),
+    ];
+    for ev in &mut events_to_send {
+        ev.source_session_id = Some(spoofed_id);
+        send_json(&mut ws1, &ClientMessage::GameEvent(ev.clone())).await;
+    }
+
+    // Verify client 2 receives the broadcasted custom event with authoritative (non-spoofed) session_id
+    let custom_msg = recv_matching(&mut ws2, |m| {
+        matches!(m, ServerMessage::GameEvent(ev) if ev.event_name() == "sixm:robbery_alarm")
+    })
+    .await;
+    if let ServerMessage::GameEvent(ev) = custom_msg {
+        assert!(ev.source_session_id.is_some());
+        assert_ne!(ev.source_session_id, Some(spoofed_id));
+    }
+
+    // Drop client 1 -> triggers authoritative OnDisconnect
+    drop(ws1);
+    let _ = recv_matching(&mut ws2, |m| {
+        matches!(m, ServerMessage::GameEvent(ev) if ev.kind == GameEventKind::OnDisconnect)
+    })
+    .await;
+
+    assert_eq!(connect_hits.load(Ordering::SeqCst), 2);
+    assert_eq!(die_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(custom_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(disconnect_hits.load(Ordering::SeqCst), 1);
+    assert!(any_hits.load(Ordering::SeqCst) >= 9);
+
+    // Verify GET /api/events HTTP inspection endpoint
+    let http = reqwest::Client::new();
+    let ev_json: serde_json::Value = http
+        .get(format!("{base_http}/api/events"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(ev_json["total_dispatched"].as_u64().unwrap() >= 9);
+    assert!(!ev_json["recent"].as_array().unwrap().is_empty());
+
+    // Emit debug callback sixm-events-server when MULTITOOL_DEBUG_MODE=1
+    if std::env::var("MULTITOOL_DEBUG_MODE").unwrap_or_default() == "1" {
+        if let Ok(url) = std::env::var("MULTITOOL_CALLBACK_URL") {
+            if !url.is_empty() {
+                let body = serde_json::json!({
+                    "uuid": Uuid::new_v4().to_string(),
+                    "type": "notification",
+                    "label": "sixm-events-server",
+                    "text": format!(
+                        "SixM authoritative EventBus verified: total={} (connect={}, die={}, custom={}, disconnect={}), anti-spoof session stamping & /api/events active",
+                        ev_json["total_dispatched"],
+                        connect_hits.load(Ordering::SeqCst),
+                        die_hits.load(Ordering::SeqCst),
+                        custom_hits.load(Ordering::SeqCst),
+                        disconnect_hits.load(Ordering::SeqCst),
+                    ),
+                });
+                let _ = http.post(&url).json(&body).send().await;
+            }
+        }
+    }
+
+    drop(ws2);
     running.shutdown();
 }

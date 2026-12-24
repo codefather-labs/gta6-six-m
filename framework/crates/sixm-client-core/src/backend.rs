@@ -1,4 +1,4 @@
-use sixm_protocol::EntityTransform;
+use sixm_protocol::{EntityTransform, GameEvent};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -20,7 +20,7 @@ impl Default for LocalPlayerSample {
 
 /// Strictly isolated boundary between the game-agnostic Rust client backend
 /// (`sixm-client-core`) and any concrete game build adapter (`sixm-adapter-mock`,
-/// `sixm-adapter-vodka`, or a future `rp-adapter-pc`).
+/// `sixm-adapter-vodka`, or a future `sixm-adapter-pc`).
 pub trait GameBackend: Send + Sync + 'static {
     fn adapter_name(&self) -> &str;
     fn build_tag(&self) -> &str;
@@ -36,4 +36,10 @@ pub trait GameBackend: Send + Sync + 'static {
     fn despawn_remote_entity(&self, entity_id: Uuid);
     fn set_nui_focus(&self, has_focus: bool, has_cursor: bool);
     fn show_native_notification(&self, text: &str);
+
+    /// Drains any pending in-game lifecycle/combat/custom callback events produced
+    /// by the adapter since the previous tick (CON-6).
+    fn drain_events(&self) -> Vec<GameEvent> {
+        Vec::new()
+    }
 }
