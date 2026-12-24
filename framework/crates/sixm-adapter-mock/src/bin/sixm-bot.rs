@@ -16,7 +16,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         server = %cfg.server_ws_url,
         center = ?cfg.center,
         radius = cfg.radius,
-        "Starting 6M sixm-bot swarm"
+        "Starting SixM sixm-bot swarm"
     );
 
     let swarm = spawn_bot_swarm(cfg).await?;

@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [[bin]]
-name = "6m-launcher"
+name = "sixm-launcher"
 path = "src/main.rs"
 
 [dependencies]

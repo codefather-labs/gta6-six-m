@@ -39,7 +39,7 @@ async fn maybe_emit_debug_callback(label: &str, text: &str) {
 
 #[cfg(windows)]
 #[tokio::test]
-async fn vertical_slice_one_full_e2e_server_bots_staged_asi_and_6m_nui_host() {
+async fn vertical_slice_one_full_e2e_server_bots_staged_asi_and_sixm_nui_host() {
     // 1. Live sixm-server
     let storage = Arc::new(SqliteStorage::open_in_memory().unwrap());
     let domain = Arc::new(RpDomainService::new(storage, 150.0));
@@ -75,7 +75,7 @@ async fn vertical_slice_one_full_e2e_server_bots_staged_asi_and_6m_nui_host() {
     let staging_dir = std::env::temp_dir().join(format!("6m-vs1-e2e-{}", Uuid::new_v4()));
     let staged = stage_asi_adapter(&release_asi, &staging_dir).unwrap();
 
-    // Verify 6M LaunchPlan for VODKA
+    // Verify SixM LaunchPlan for VODKA
     let install = detect_vodka_install(r"D:\gta6\Grand Theft Auto VI");
     let plan = build_launch_plan(
         &install,
@@ -128,7 +128,7 @@ async fn vertical_slice_one_full_e2e_server_bots_staged_asi_and_6m_nui_host() {
     let ipc_port = port_fn();
     let ipc_url = format!("ws://127.0.0.1:{ipc_port}/nui");
 
-    // 5. Boot 6M NUI overlay host and verify HTTP response
+    // 5. Boot SixM NUI overlay host and verify HTTP response
     let dist_dir = manifest_dir
         .join("..")
         .join("..")
@@ -159,7 +159,7 @@ async fn vertical_slice_one_full_e2e_server_bots_staged_asi_and_6m_nui_host() {
     maybe_emit_debug_callback(
         "vs1-e2e-ready",
         &format!(
-            "6M Vertical Slice #1 E2E verified: sixm-server ({} sessions, 3 orbiting bots) + staged sixm_adapter_vodka.asi (sha256={}..) + NUI IPC {} + NUI host http://{}/",
+            "SixM Vertical Slice #1 E2E verified: sixm-server ({} sessions, 3 orbiting bots) + staged sixm_adapter_vodka.asi (sha256={}..) + NUI IPC {} + NUI host http://{}/",
             status.connected_sessions,
             &staged.sha256_hex[..12],
             ipc_url,

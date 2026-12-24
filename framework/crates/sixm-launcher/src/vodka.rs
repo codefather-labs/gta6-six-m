@@ -160,7 +160,7 @@ pub fn stage_asi_adapter(
     })
 }
 
-/// Builds a 6M direct-start VODKA launch plan with `LARP_NO_MODS=0`, `LARP_MODS_DIR`,
+/// Builds a SixM direct-start VODKA launch plan with `LARP_NO_MODS=0`, `LARP_MODS_DIR`,
 /// `LARP_MODS_DIR_ONLY=1`, and `RP_VODKA_AUTOSTART=1`.
 pub fn build_launch_plan(
     install: &DetectedInstall,

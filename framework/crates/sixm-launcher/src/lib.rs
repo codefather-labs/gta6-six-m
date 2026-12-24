@@ -30,10 +30,10 @@ mod tests {
         let tmp_dir = std::env::temp_dir().join(format!("6m-stage-test-{}", std::process::id()));
         let src_dummy = tmp_dir.join("dummy.dll");
         std::fs::create_dir_all(&tmp_dir).unwrap();
-        std::fs::write(&src_dummy, b"MZ-6M-TEST-PAYLOAD").unwrap();
+        std::fs::write(&src_dummy, b"MZ-SixM-TEST-PAYLOAD").unwrap();
         let staged = stage_asi_adapter(&src_dummy, tmp_dir.join("mods")).expect("stage adapter");
         assert!(staged.staged_asi_path.exists());
-        assert_eq!(staged.sha256_hex, sha256_hex(b"MZ-6M-TEST-PAYLOAD"));
+        assert_eq!(staged.sha256_hex, sha256_hex(b"MZ-SixM-TEST-PAYLOAD"));
 
         let plan = build_launch_plan(
             &install,

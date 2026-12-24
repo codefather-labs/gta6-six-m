@@ -98,7 +98,7 @@ async fn direct_scarlett_engine_drives_invincible_freeroam_campaign_filter_and_b
     let bot_id = Uuid::new_v4();
     engine.step_tick_commands(&[GameTickCommand::SpawnRemote {
         entity_id: bot_id,
-        display_name: "6MBot #1".into(),
+        display_name: "SixMBot #1".into(),
         transform: EntityTransform {
             position: Vec3 { x: 130.0, y: -450.0, z: 22.0 },
             heading: 90.0,

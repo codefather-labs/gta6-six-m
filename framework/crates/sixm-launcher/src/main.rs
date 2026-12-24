@@ -40,7 +40,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     if dev_slice {
-        info!("Starting 6M Vertical Slice #1 (sixm-server + 3 sixm-bots + NUI host + VODKA staging)");
+        info!("Starting SixM Vertical Slice #1 (sixm-server + 3 sixm-bots + NUI host + VODKA staging)");
 
         let mut scfg = ServerConfig::from_env();
         if let Some(ref mode_str) = sync_mode_arg {
@@ -52,7 +52,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let domain = Arc::new(RpDomainService::new(storage, scfg.spatial_cell_size));
         let server = spawn_server(RpServerState::new(scfg.clone(), domain)).await?;
         let ws_url = format!("ws://{}/ws", server.addr);
-        info!(%ws_url, "6M sixm-server listening");
+        info!(%ws_url, "SixM sixm-server listening");
 
         let swarm = spawn_bot_swarm(BotSwarmConfig {
             server_ws_url: ws_url.clone(),
@@ -60,7 +60,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             center: scfg.default_spawn,
             radius: 6.0,
             angular_speed_rad_s: 0.8,
-            prefix: "6MBot".into(),
+            prefix: "SixMBot".into(),
             emit_rp_chat: true,
         })
         .await?;
@@ -74,7 +74,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             default_nui_ipc_url: "ws://127.0.0.1:7780/nui".into(),
         })
         .await?;
-        info!(nui_url = %format!("http://{}/", host.addr), "6M NUI overlay host ready");
+        info!(nui_url = %format!("http://{}/", host.addr), "SixM NUI overlay host ready");
 
         let asi_src = game_root
             .join("framework")
@@ -110,7 +110,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 staging = ?staged.staging_dir,
                 driver = %driver_arg,
                 sync_mode = ?scfg.ambient_sync_mode,
-                "6M VODKA direct-launch plan ready"
+                "SixM VODKA direct-launch plan ready"
             );
             if launch_vodka {
                 let mut cmd = std::process::Command::new(&plan.executable);
@@ -119,7 +119,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     cmd.env(k, v);
                 }
                 let _child = cmd.spawn()?;
-                info!("Spawned VODKA game process via 6M direct-launch");
+                info!("Spawned VODKA game process via SixM direct-launch");
             }
         }
 
@@ -140,7 +140,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or_else(|_| "ws://127.0.0.1:7780/nui".into()),
     };
     let running = spawn_nui_host(cfg).await?;
-    info!(url = %format!("http://{}/", running.addr), "6M Launcher & NUI host listening");
+    info!(url = %format!("http://{}/", running.addr), "SixM Launcher & NUI host listening");
     tokio::signal::ctrl_c().await?;
     running.shutdown();
     Ok(())

@@ -21,7 +21,7 @@ From `Game/MicrosoftGame.Config`:
 - **Finding:** `vodka.exe` does **not** expose a custom C-ABI mod SDK export table. Native `.dll`/`.asi` mods enter via standard Windows `LoadLibraryW` (`DllMain`).
 - **Observed `.rdata` mod-loader env switches (`0x12e1aaa`):**
   - `LARP_MODS_DIR` — extra mod search directory.
-  - `LARP_MODS_DIR_ONLY` — isolates mod loading strictly to `LARP_MODS_DIR` (ideal for 6M Launcher clean staging!).
+  - `LARP_MODS_DIR_ONLY` — isolates mod loading strictly to `LARP_MODS_DIR` (ideal for SixM Launcher clean staging!).
   - `LARP_NO_MODS` — `0` enables native mods, `1` disables them.
 
 ### `Game/game_scarlett_master.exe` (REA `ev_2327db0dff4f00242d69d1c08ae1fdcb5dd57034cd03c35182b39e52e6e5cd1b`)
@@ -51,9 +51,9 @@ Static ASCII scan of `game_scarlett_master.exe` returned **0 hits** for unstripp
 
 ## 5. Campaign Suppression vs Living World Matrix (`CON-4`)
 
-Per `CON-4`, **6M** preserves full single-player world life by default and suppresses **only** story-campaign progression:
+Per `CON-4`, **SixM** preserves full single-player world life by default and suppresses **only** story-campaign progression:
 
-| Subsystem | Default 6M Policy | Target RAGE 9 Native / Hook Mechanism |
+| Subsystem | Default SixM Policy | Target RAGE 9 Native / Hook Mechanism |
 | --- | --- | --- |
 | **Story Campaign & Mission Scripts** | **SUPPRESS** | Identify & terminate/block story controller `scrThread` instances; prevent mission trigger activation |
 | **Intro Cutscenes & Forced Camera** | **SUPPRESS** | `CUTSCENE::STOP_CUTSCENE_IMMEDIATELY`, `CAM::RENDER_SCRIPT_CAMS(false)`, `CAM::DO_SCREEN_FADE_IN` |

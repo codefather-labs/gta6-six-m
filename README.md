@@ -1,8 +1,8 @@
 <div align="center">
 
-![6M — Next-Gen Multiplayer Framework](docs/assets/6m-banner.jpg)
+![SixM — Next-Gen Multiplayer Framework](docs/assets/sixm-banner.jpg)
 
-# 6M — Next-Gen Multiplayer Server Framework for GTA VI
+# SixM — Next-Gen Multiplayer Server Framework for GTA VI
 
 **A clean, Hexagonal-architecture, FiveM-inspired multiplayer framework built in Rust + presentation-only TypeScript NUI.**  
 *Build Roleplay, Freeroam, Racing, Deathmatch, or any custom gamemode — completely decoupled from GTA VI build specifics.*
@@ -19,9 +19,9 @@
 
 ---
 
-## Why 6M?
+## Why SixM?
 
-- **Gamemode-Agnostic Multiplayer Core (`CON-4`)** — Roleplay (`rp-domain`) is only the first gamemode built on top of 6M. The networking, spatial interest management, resource bus, launcher, and `GameBackend` support any server type.
+- **Gamemode-Agnostic Multiplayer Core (`CON-4`)** — Roleplay (`rp-domain`) is only the first gamemode built on top of SixM. The networking, spatial interest management, resource bus, launcher, and `GameBackend` support any server type.
 - **Zero GTA VI Coupling in Server & Client Core (`CON-1`)** — `sixm-protocol`, `rp-domain`, `sixm-server`, and `sixm-client-core` compile and run **100% headlessly** with zero game binaries. Only the thin `rp-adapter-*` driver touches the game process:
   - **Today (Stage 1):** `sixm-adapter-vodka` (`.dll`/`.asi`) targeting the Xbox Series X|S Scarlett (`1.0.2.1`) build under VODKA.
   - **Future Official PC Release:** Drop in `sixm-adapter-pc` against the unchanged `GameBackend` trait — zero rewrites to your server, scripts, or NUI.
@@ -31,11 +31,11 @@
 
 ---
 
-## Visual Concept — 6M Launcher & NUI Overlay
+## Visual Concept — SixM Launcher & NUI Overlay
 
-| 6M Client Launcher & Server Browser | Launch Pipeline & Transparent In-Game NUI |
+| SixM Client Launcher & Server Browser | Launch Pipeline & Transparent In-Game NUI |
 | :---: | :---: |
-| ![6M Client Launcher UI](docs/assets/6m-launcher-ui.jpg) | ![6M Launch & NUI Overlay](docs/assets/6m-nui-overlay.jpg) |
+| ![SixM Client Launcher UI](docs/assets/sixm-launcher-ui.jpg) | ![SixM Launch & NUI Overlay](docs/assets/sixm-nui-overlay.jpg) |
 
 ---
 
@@ -43,7 +43,7 @@
 
 ```mermaid
 flowchart LR
-    NUI["6M NUI Overlay<br/>(HTML/CSS/TS · WebView2)"] <-->|"Local WS IPC (/nui)<br/>Presentation Only"| CORE["sixm-client-core<br/>(Pure Rust Client Backend)"]
+    NUI["SixM NUI Overlay<br/>(HTML/CSS/TS · WebView2)"] <-->|"Local WS IPC (/nui)<br/>Presentation Only"| CORE["sixm-client-core<br/>(Pure Rust Client Backend)"]
     CORE <-->|"GameBackend Trait<br/>(Swappable)"| ADAPTER["Adapter Driver<br/>• sixm-adapter-mock (Tests/Bots)<br/>• sixm-adapter-vodka (.asi / Scarlett)<br/>• sixm-adapter-pc (Future PC)"]
     CORE <-->|"sixm-protocol (v1 RP6V)<br/>JSON / MsgPack WS"| SERVER["sixm-server<br/>(Authoritative Tokio · 20Hz Tick)"]
     SERVER <-->|"Hexagonal Ports"| DOMAIN["rp-domain + SQLite<br/>(Spatial Grid · ResourceBus · RP Core)"]
@@ -60,7 +60,7 @@ flowchart LR
 | [`sixm-server`](framework/crates/sixm-server) | Authoritative async Tokio/Axum WebSocket server, 20 Hz spatial snapshots, 3-tier `AmbientSyncMode`, HTTP status API, env-gated Debug Router | None |
 | [`sixm-client-core`](framework/crates/sixm-client-core) | Game-agnostic Rust client backend, `GameBackend` trait, entity interpolation, local `/nui` WebSocket IPC | None |
 | [`sixm-adapter-mock`](framework/crates/sixm-adapter-mock) | Headless `GameBackend` + runnable `sixm-bot` CLI spawner (orbiting test bots around spawn) | None |
-| [`sixm-launcher`](framework/crates/sixm-launcher) | `6m-launcher` — VODKA / VodkaRdna auto-detection, isolated SHA-256 `.asi` staging (`LARP_MODS_DIR_ONLY=1`), NUI static host, `--dev-slice` | Launcher paths only |
+| [`sixm-launcher`](framework/crates/sixm-launcher) | `sixm-launcher` — VODKA / VodkaRdna auto-detection, isolated SHA-256 `.asi` staging (`LARP_MODS_DIR_ONLY=1`), NUI static host, `--dev-slice` | Launcher paths only |
 | [`sixm-adapter-vodka`](framework/crates/sixm-adapter-vodka) | Windows x64 `.dll`/`.asi` mod (`DirectScarlettDriver`, RAGE 9 `NativeContext`, x64 trampoline detour `@ 0x03DE2550`, `BuildFingerprintGuard`, SEH Circuit Breaker) | Isolated in `signatures/` |
 | [`nui-ui`](framework/nui-ui) | Presentation-only FiveM-style NUI overlay (RP HUD, color-coded RP chat, Character Select, Inventory, IPC Debug) | None |
 
@@ -94,10 +94,10 @@ Copy-Item target\release\sixm_adapter_vodka.dll target\release\sixm_adapter_vodk
 ```powershell
 cd framework
 # Dry run (server + 3 bots + NUI host at http://127.0.0.1:7790/ + stages .asi)
-cargo run -p sixm-launcher --bin 6m-launcher -- --dev-slice
+cargo run -p sixm-launcher --bin sixm-launcher -- --dev-slice
 
 # Direct launch into GTA VI via VODKA (add --rdna for AMD Radeon, --sync-mode local|hybrid|onesync)
-cargo run -p sixm-launcher --bin 6m-launcher -- --dev-slice --launch-vodka
+cargo run -p sixm-launcher --bin sixm-launcher -- --dev-slice --launch-vodka
 ```
 
 ---
@@ -105,7 +105,7 @@ cargo run -p sixm-launcher --bin 6m-launcher -- --dev-slice --launch-vodka
 ## Documentation
 
 - **[Architecture Blueprint](docs/ARCHITECTURE.md)** & **[Overview](docs/architecture/overview.md)**
-- **[Detailed 4-Contour Design Plans](docs/design/README.md)** — Server/Domain, Client Netcode/OneSync, Scarlett RE/Adapter, 6M Launcher/NUI
+- **[Detailed 4-Contour Design Plans](docs/design/README.md)** — Server/Domain, Client Netcode/OneSync, Scarlett RE/Adapter, SixM Launcher/NUI
 - **[Specifications & Constraints](docs/spec/README.md)** — `CON-1..CON-4`, `INV-1..INV-3`, `P-1..P-2`, `IF-1..IF-3`, [Roadmap](docs/spec/roadmap.md)
 - **[Static RE Notes (Scarlett 1.0.2.1 & VODKA)](docs/RE_SCARLETT_NOTES.md)** — REA-verified PE32+ sections, exports, and hook roadmap
 
@@ -113,4 +113,4 @@ cargo run -p sixm-launcher --bin 6m-launcher -- --dev-slice --launch-vodka
 
 ## Legal Notice
 
-**This repository contains zero game files, game assets, saves, caches, or proprietary SDK binaries.** You must provide your own legal copy of Grand Theft Auto VI. 6M is an independent open-source project and is not affiliated with or endorsed by Rockstar Games or Take-Two Interactive.
+**This repository contains zero game files, game assets, saves, caches, or proprietary SDK binaries.** You must provide your own legal copy of Grand Theft Auto VI. SixM is an independent open-source project and is not affiliated with or endorsed by Rockstar Games or Take-Two Interactive.
