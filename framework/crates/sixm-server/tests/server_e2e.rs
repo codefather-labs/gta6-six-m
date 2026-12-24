@@ -411,3 +411,163 @@ async fn server_event_bus_dispatches_authoritative_lifecycle_and_custom_callback
     drop(ws2);
     running.shutdown();
 }
+
+#[tokio::test]
+async fn server_read_only_game_data_api_serves_world_player_entities_and_filtered_events() {
+    let storage = Arc::new(SqliteStorage::open_in_memory().unwrap());
+    let domain = Arc::new(RpDomainService::new(storage, 150.0));
+
+    let mut cfg = ServerConfig::from_env();
+    cfg.bind_addr = "127.0.0.1:0".into();
+    cfg.tick_rate_hz = 20;
+    cfg.debug_mode = false;
+    cfg.step_debug = false;
+
+    let state = RpServerState::new(cfg, domain);
+    let running = spawn_server(state.clone()).await.unwrap();
+    let base_http = format!("http://{}", running.addr);
+    let ws_url = format!("ws://{}/ws", running.addr);
+
+    let (mut ws, _) = connect_async(&ws_url).await.unwrap();
+    send_json(
+        &mut ws,
+        &ClientMessage::Hello {
+            protocol_version: PROTOCOL_VERSION,
+            adapter_name: "vodka-scarlett".into(),
+            build_tag: "scarlett-vodka-1.0.2.1".into(),
+        },
+    )
+    .await;
+    let _ = recv_matching(&mut ws, |m| matches!(m, ServerMessage::Welcome { .. })).await;
+
+    // Stream live PlayerTelemetrySnapshot + OnShoot callback
+    send_json(
+        &mut ws,
+        &ClientMessage::UpdateTelemetry(sixm_protocol::PlayerTelemetrySnapshot {
+            position: Vec3 {
+                x: -2338.396,
+                y: -5542.957,
+                z: 2.922,
+            },
+            velocity: Vec3 {
+                x: 2.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            speed_mps: 2.0,
+            heading: 4.20,
+            health: 170,
+            armor: 30,
+            wanted_level: 2,
+            weapon_hash: 0x1B06D571,
+            motion: sixm_protocol::PlayerMotionFlags {
+                is_running: true,
+                is_shooting: true,
+                ..Default::default()
+            },
+            world_clock: sixm_protocol::WorldClockDto {
+                hours: 18,
+                minutes: 25,
+                seconds: 40,
+            },
+            ped_handle_hex: "0x000200036b2da6d3:0f75da0b4d70cbb6".into(),
+            tick: 4200,
+            timestamp_ms: 1798155000000,
+        }),
+    )
+    .await;
+
+    send_json(
+        &mut ws,
+        &ClientMessage::GameEvent(GameEvent::new(
+            GameEventKind::OnShoot,
+            1798155000001,
+            serde_json::json!({ "state": "shoot" }),
+        )),
+    )
+    .await;
+
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    let http = reqwest::Client::new();
+
+    // 1. GET /api/world
+    let world: serde_json::Value = http
+        .get(format!("{base_http}/api/world"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(world["connected_sessions"].as_u64(), Some(1));
+    assert_eq!(world["world_clock"]["hours"].as_u64(), Some(18));
+    assert_eq!(world["world_clock"]["minutes"].as_u64(), Some(25));
+
+    // 2. GET /api/player
+    let player: serde_json::Value = http
+        .get(format!("{base_http}/api/player"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(player["health"].as_u64(), Some(170));
+    assert_eq!(player["telemetry"]["wanted_level"].as_u64(), Some(2));
+    assert_eq!(player["telemetry"]["weapon_hash"].as_u64(), Some(0x1B06D571));
+    assert_eq!(player["telemetry"]["motion"]["is_shooting"].as_bool(), Some(true));
+
+    // 3. GET /api/entities
+    let entities: serde_json::Value = http
+        .get(format!("{base_http}/api/entities"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(entities.as_array().unwrap().len(), 1);
+
+    // 4. GET /api/events/catalog
+    let catalog: serde_json::Value = http
+        .get(format!("{base_http}/api/events/catalog"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(catalog["total_kinds"].as_u64(), Some(21));
+
+    // 5. GET /api/events?kind=on_shoot&limit=5
+    let filtered: serde_json::Value = http
+        .get(format!("{base_http}/api/events?kind=on_shoot&limit=5"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(filtered["recent"].as_array().unwrap().len(), 1);
+    assert_eq!(filtered["recent"][0]["kind"].as_str(), Some("on_shoot"));
+
+    if std::env::var("MULTITOOL_DEBUG_MODE").unwrap_or_default() == "1" {
+        if let Ok(url) = std::env::var("MULTITOOL_CALLBACK_URL") {
+            if !url.is_empty() {
+                let body = serde_json::json!({
+                    "uuid": Uuid::new_v4().to_string(),
+                    "type": "notification",
+                    "label": "sixm-telemetry-server",
+                    "text": format!(
+                        "SixM read-only Game Data HTTP API verified: /api/world (clock 18:25), /api/player (wanted=2, weapon=0x1b06d571, shooting=true), /api/entities (1), /api/events/catalog ({} kinds), filtered /api/events?kind=on_shoot",
+                        catalog["total_kinds"]
+                    ),
+                });
+                let _ = http.post(&url).json(&body).send().await;
+            }
+        }
+    }
+
+    drop(ws);
+    running.shutdown();
+}

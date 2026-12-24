@@ -286,3 +286,129 @@ async fn hybrid_event_tracker_emits_start_spawn_hit_damage_die_respawn_without_d
     )
     .await;
 }
+
+struct TelemetryStateMock {
+    running: AtomicBool,
+    sprinting: AtomicBool,
+    jumping: AtomicBool,
+    shooting: AtomicBool,
+    in_vehicle: AtomicBool,
+    wanted: AtomicI32,
+    weapon: std::sync::atomic::AtomicU32,
+}
+
+impl NativeInvoker for TelemetryStateMock {
+    fn invoke(&self, id: NativeId, ctx: &mut NativeContext) -> bool {
+        match id {
+            NativeId::PlayerPedId => ctx.set_return_i32(77),
+            NativeId::GetEntityCoords => ctx.set_return_vec3(Vec3 {
+                x: -2338.396,
+                y: -5542.957,
+                z: 2.922,
+            }),
+            NativeId::GetEntityHeading => ctx.set_return_f32(4.20),
+            NativeId::GetEntityHealth => ctx.set_return_i32(170),
+            NativeId::GetPedArmourOnBodyPart => ctx.set_return_i32(25),
+            NativeId::IsPedRunning => ctx.set_return_u64(self.running.load(Ordering::SeqCst) as u64),
+            NativeId::IsPedSprinting => {
+                ctx.set_return_u64(self.sprinting.load(Ordering::SeqCst) as u64)
+            }
+            NativeId::IsPedJumping => ctx.set_return_u64(self.jumping.load(Ordering::SeqCst) as u64),
+            NativeId::IsPedShooting => {
+                ctx.set_return_u64(self.shooting.load(Ordering::SeqCst) as u64)
+            }
+            NativeId::IsPedInAnyVehicle => {
+                ctx.set_return_u64(self.in_vehicle.load(Ordering::SeqCst) as u64)
+            }
+            NativeId::GetPlayerWantedLevel => ctx.set_return_i32(self.wanted.load(Ordering::SeqCst)),
+            NativeId::GetCurrentPedWeapon => {
+                let out_ptr = ctx.arg_u64(2) as usize as *mut u32;
+                if !out_ptr.is_null() {
+                    unsafe {
+                        *out_ptr = self.weapon.load(Ordering::SeqCst);
+                    }
+                }
+                ctx.set_return_u64(1);
+            }
+            NativeId::GetClockHours => ctx.set_return_i32(15),
+            NativeId::GetClockMinutes => ctx.set_return_i32(42),
+            NativeId::GetClockSeconds => ctx.set_return_i32(10),
+            _ => {}
+        }
+        true
+    }
+}
+
+#[tokio::test]
+async fn extended_telemetry_and_callbacks_drive_motion_combat_vehicle_wanted_weapon() {
+    let mock = Arc::new(TelemetryStateMock {
+        running: AtomicBool::new(false),
+        sprinting: AtomicBool::new(false),
+        jumping: AtomicBool::new(false),
+        shooting: AtomicBool::new(false),
+        in_vehicle: AtomicBool::new(false),
+        wanted: AtomicI32::new(0),
+        weapon: std::sync::atomic::AtomicU32::new(0xA2719263),
+    });
+
+    struct ArcInvoker(Arc<TelemetryStateMock>);
+    impl NativeInvoker for ArcInvoker {
+        fn invoke(&self, id: NativeId, ctx: &mut NativeContext) -> bool {
+            self.0.invoke(id, ctx)
+        }
+    }
+
+    let engine = DirectScarlettEngine::new(ArcInvoker(mock.clone()));
+
+    // Initial tick: OnStart + OnSpawn + initial clock/weapon snapshot
+    let _ = engine.read_local_player_live(LocalPlayerSample::default());
+    let _ = engine.drain_events();
+    let t0 = engine.cached_telemetry();
+    assert_eq!(t0.world_clock.hours, 15);
+    assert_eq!(t0.world_clock.minutes, 42);
+    assert_eq!(t0.world_clock.seconds, 10);
+    assert_eq!(t0.weapon_hash, 0xA2719263);
+
+    // Steady tick -> zero duplicates
+    let _ = engine.read_local_player_live(LocalPlayerSample::default());
+    assert!(engine.drain_events().is_empty());
+
+    // Trigger Run, Sprint, Jump, Shoot, EnterVehicle
+    mock.running.store(true, Ordering::SeqCst);
+    mock.sprinting.store(true, Ordering::SeqCst);
+    mock.jumping.store(true, Ordering::SeqCst);
+    mock.shooting.store(true, Ordering::SeqCst);
+    mock.in_vehicle.store(true, Ordering::SeqCst);
+    let _ = engine.read_local_player_live(LocalPlayerSample::default());
+    let k1: Vec<GameEventKind> = engine.drain_events().into_iter().map(|e| e.kind).collect();
+    assert!(k1.contains(&GameEventKind::OnRun));
+    assert!(k1.contains(&GameEventKind::OnSprint));
+    assert!(k1.contains(&GameEventKind::OnJump));
+    assert!(k1.contains(&GameEventKind::OnShoot));
+    assert!(k1.contains(&GameEventKind::OnEnterVehicle));
+
+    // Steady held flags -> zero duplicates
+    let _ = engine.read_local_player_live(LocalPlayerSample::default());
+    assert!(engine.drain_events().is_empty());
+
+    // Wait >105ms so slow poll refreshes wanted_level & weapon_hash, and exit vehicle
+    tokio::time::sleep(std::time::Duration::from_millis(110)).await;
+    mock.in_vehicle.store(false, Ordering::SeqCst);
+    mock.wanted.store(3, Ordering::SeqCst);
+    mock.weapon.store(0x1B06D571, Ordering::SeqCst);
+    let _ = engine.read_local_player_live(LocalPlayerSample::default());
+    let k2: Vec<GameEventKind> = engine.drain_events().into_iter().map(|e| e.kind).collect();
+    assert!(k2.contains(&GameEventKind::OnExitVehicle));
+    assert!(k2.contains(&GameEventKind::OnWantedLevelChange));
+    assert!(k2.contains(&GameEventKind::OnWeaponChange));
+
+    let t2 = engine.cached_telemetry();
+    assert_eq!(t2.wanted_level, 3);
+    assert_eq!(t2.weapon_hash, 0x1B06D571);
+
+    maybe_emit_debug_callback(
+        "sixm-telemetry-vodka",
+        "SixM vodka extended telemetry & callbacks verified: 50 RAGE 9 natives, clock 15:42:10, OnRun/OnSprint/OnJump/OnShoot/OnEnterVehicle/OnExitVehicle/OnWantedLevelChange/OnWeaponChange with zero steady-state duplicates",
+    )
+    .await;
+}

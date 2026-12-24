@@ -239,6 +239,14 @@ pub enum GameEventKind {
     OnRagdoll,
     OnSwim,
     OnFly,
+    OnJump,
+    OnRun,
+    OnSprint,
+    OnShoot,
+    OnEnterVehicle,
+    OnExitVehicle,
+    OnWantedLevelChange,
+    OnWeaponChange,
     OnCustom,
 }
 
@@ -256,6 +264,14 @@ impl GameEventKind {
         GameEventKind::OnRagdoll,
         GameEventKind::OnSwim,
         GameEventKind::OnFly,
+        GameEventKind::OnJump,
+        GameEventKind::OnRun,
+        GameEventKind::OnSprint,
+        GameEventKind::OnShoot,
+        GameEventKind::OnEnterVehicle,
+        GameEventKind::OnExitVehicle,
+        GameEventKind::OnWantedLevelChange,
+        GameEventKind::OnWeaponChange,
         GameEventKind::OnCustom,
     ];
 
@@ -273,9 +289,90 @@ impl GameEventKind {
             GameEventKind::OnRagdoll => "on_ragdoll",
             GameEventKind::OnSwim => "on_swim",
             GameEventKind::OnFly => "on_fly",
+            GameEventKind::OnJump => "on_jump",
+            GameEventKind::OnRun => "on_run",
+            GameEventKind::OnSprint => "on_sprint",
+            GameEventKind::OnShoot => "on_shoot",
+            GameEventKind::OnEnterVehicle => "on_enter_vehicle",
+            GameEventKind::OnExitVehicle => "on_exit_vehicle",
+            GameEventKind::OnWantedLevelChange => "on_wanted_level_change",
+            GameEventKind::OnWeaponChange => "on_weapon_change",
             GameEventKind::OnCustom => "on_custom",
         }
     }
+}
+
+/// In-game world clock (`CLOCK::GET_CLOCK_HOURS/MINUTES/SECONDS`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct WorldClockDto {
+    pub hours: u8,
+    pub minutes: u8,
+    pub seconds: u8,
+}
+
+/// Live character animation, locomotion, combat, and vehicle state flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct PlayerMotionFlags {
+    pub is_idle: bool,
+    pub is_still: bool,
+    pub is_stopped: bool,
+    pub is_running: bool,
+    pub is_sprinting: bool,
+    pub is_jumping: bool,
+    pub is_in_air: bool,
+    pub is_swimming: bool,
+    pub is_ragdoll: bool,
+    pub is_shooting: bool,
+    pub is_in_vehicle: bool,
+    pub is_cutscene: bool,
+}
+
+/// Comprehensive live player & world telemetry snapshot streamed from Game Adapter -> Client Core -> Server.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PlayerTelemetrySnapshot {
+    pub position: Vec3,
+    pub velocity: Vec3,
+    pub speed_mps: f32,
+    pub heading: f32,
+    pub health: u16,
+    pub armor: u16,
+    pub wanted_level: u8,
+    pub weapon_hash: u32,
+    pub motion: PlayerMotionFlags,
+    pub world_clock: WorldClockDto,
+    #[serde(default)]
+    pub ped_handle_hex: String,
+    #[serde(default)]
+    pub tick: u64,
+    #[serde(default)]
+    pub timestamp_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WantedLevelEventData {
+    pub old_level: u8,
+    pub new_level: u8,
+    pub position: Vec3,
+    #[serde(default)]
+    pub ped_handle: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WeaponChangeEventData {
+    pub old_weapon_hash: u32,
+    pub new_weapon_hash: u32,
+    pub position: Vec3,
+    #[serde(default)]
+    pub ped_handle: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VehicleEventData {
+    pub in_vehicle: bool,
+    pub position: Vec3,
+    pub heading: f32,
+    #[serde(default)]
+    pub ped_handle: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -415,6 +512,7 @@ pub enum ClientMessage {
         health: u16,
         armor: u16,
     },
+    UpdateTelemetry(PlayerTelemetrySnapshot),
     SendChat {
         text: String,
     },
@@ -707,7 +805,55 @@ mod tests {
                 &CharacterStateEventData { position: pos, heading: 0.0, state: "fly".into(), ped_handle: 43 },
             )
             .unwrap(),
-            GameEvent::custom("player:bank_heist_started", 13, serde_json::json!({ "vault": "vice_central" })),
+            GameEvent::with_typed_payload(
+                GameEventKind::OnJump,
+                13,
+                &CharacterStateEventData { position: pos, heading: 0.0, state: "jump".into(), ped_handle: 43 },
+            )
+            .unwrap(),
+            GameEvent::with_typed_payload(
+                GameEventKind::OnRun,
+                14,
+                &CharacterStateEventData { position: pos, heading: 0.0, state: "run".into(), ped_handle: 43 },
+            )
+            .unwrap(),
+            GameEvent::with_typed_payload(
+                GameEventKind::OnSprint,
+                15,
+                &CharacterStateEventData { position: pos, heading: 0.0, state: "sprint".into(), ped_handle: 43 },
+            )
+            .unwrap(),
+            GameEvent::with_typed_payload(
+                GameEventKind::OnShoot,
+                16,
+                &CharacterStateEventData { position: pos, heading: 0.0, state: "shoot".into(), ped_handle: 43 },
+            )
+            .unwrap(),
+            GameEvent::with_typed_payload(
+                GameEventKind::OnEnterVehicle,
+                17,
+                &VehicleEventData { in_vehicle: true, position: pos, heading: 0.0, ped_handle: 43 },
+            )
+            .unwrap(),
+            GameEvent::with_typed_payload(
+                GameEventKind::OnExitVehicle,
+                18,
+                &VehicleEventData { in_vehicle: false, position: pos, heading: 0.0, ped_handle: 43 },
+            )
+            .unwrap(),
+            GameEvent::with_typed_payload(
+                GameEventKind::OnWantedLevelChange,
+                19,
+                &WantedLevelEventData { old_level: 0, new_level: 2, position: pos, ped_handle: 43 },
+            )
+            .unwrap(),
+            GameEvent::with_typed_payload(
+                GameEventKind::OnWeaponChange,
+                20,
+                &WeaponChangeEventData { old_weapon_hash: 0, new_weapon_hash: 0x1B06D571, position: pos, ped_handle: 43 },
+            )
+            .unwrap(),
+            GameEvent::custom("player:bank_heist_started", 21, serde_json::json!({ "vault": "vice_central" })),
         ];
         assert_eq!(samples.len(), GameEventKind::ALL.len());
 

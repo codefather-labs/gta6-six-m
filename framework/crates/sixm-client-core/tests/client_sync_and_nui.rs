@@ -234,20 +234,27 @@ async fn mock_game_events_flow_from_backend_to_server_and_nui_with_callback() {
     use tokio::net::TcpListener;
     use tokio_tungstenite::accept_async;
 
-    // Spin up a lightweight mocked WS server that records every ClientMessage::GameEvent received
+    // Spin up a lightweight mocked WS server that records every ClientMessage::GameEvent & UpdateTelemetry received
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let received_events: Arc<std::sync::Mutex<Vec<GameEvent>>> =
         Arc::new(std::sync::Mutex::new(Vec::new()));
+    let received_telemetry: Arc<std::sync::Mutex<Vec<sixm_protocol::PlayerTelemetrySnapshot>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
     let srv_events = received_events.clone();
+    let srv_telemetry = received_telemetry.clone();
     let srv_task = tokio::spawn(async move {
         if let Ok((stream, _)) = listener.accept().await {
             if let Ok(mut ws) = accept_async(stream).await {
                 while let Some(Ok(Message::Text(txt))) = ws.next().await {
-                    if let Ok(ClientMessage::GameEvent(ev)) =
-                        serde_json::from_str::<ClientMessage>(&txt)
-                    {
-                        srv_events.lock().unwrap().push(ev);
+                    match serde_json::from_str::<ClientMessage>(&txt) {
+                        Ok(ClientMessage::GameEvent(ev)) => {
+                            srv_events.lock().unwrap().push(ev);
+                        }
+                        Ok(ClientMessage::UpdateTelemetry(snap)) => {
+                            srv_telemetry.lock().unwrap().push(snap);
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -330,11 +337,18 @@ async fn mock_game_events_flow_from_backend_to_server_and_nui_with_callback() {
     }
     assert!(nui_event_count >= 7, "expected NUI IPC to receive drained GameEvents");
 
+    let telemetry_count = received_telemetry.lock().unwrap().len();
+    assert!(
+        telemetry_count >= 1,
+        "expected mocked server to receive at least 1 UpdateTelemetry snapshot"
+    );
+
     maybe_emit_debug_callback(
-        "sixm-events-client",
+        "sixm-telemetry-client",
         &format!(
-            "SixM client event pipeline verified: {} GameEvents delivered (OnStart -> OnSpawn -> OnTakeHit -> OnTakeDamage -> OnDie -> OnRespawn -> OnCustom) to server & NUI ({} NUI events)",
+            "SixM client telemetry & event pipeline verified: {} GameEvents + {} PlayerTelemetrySnapshots delivered to server & NUI ({} NUI events)",
             kinds.len(),
+            telemetry_count,
             nui_event_count
         ),
     )

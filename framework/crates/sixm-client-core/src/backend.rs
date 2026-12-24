@@ -1,4 +1,4 @@
-use sixm_protocol::{EntityTransform, GameEvent, Vec3};
+use sixm_protocol::{EntityTransform, GameEvent, PlayerTelemetrySnapshot, Vec3};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -41,6 +41,12 @@ pub trait GameBackend: Send + Sync + 'static {
     /// by the adapter since the previous tick (CON-6).
     fn drain_events(&self) -> Vec<GameEvent> {
         Vec::new()
+    }
+
+    /// Reads the latest full player + world telemetry snapshot (`PlayerTelemetrySnapshot`)
+    /// captured by the adapter, if available.
+    fn read_local_telemetry(&self) -> Option<PlayerTelemetrySnapshot> {
+        None
     }
 
     /// Requests teleporting the local player ped to `position` (and optional `heading`).

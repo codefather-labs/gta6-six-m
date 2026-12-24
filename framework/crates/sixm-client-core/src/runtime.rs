@@ -141,11 +141,19 @@ pub async fn start_client_runtime<B: GameBackend>(
     let interval_ms = (1000 / config.transform_sync_hz.max(1) as u64).max(20);
     let sync_task = tokio::spawn(async move {
         let mut ticker = tokio::time::interval(std::time::Duration::from_millis(interval_ms));
+        let mut sync_tick: u64 = 0;
         loop {
             ticker.tick().await;
+            sync_tick = sync_tick.wrapping_add(1);
             for ev in sync_backend.drain_events() {
                 let _ = sync_nui_tx.send(NuiEnvelope::GameEvent { event: ev.clone() });
                 let _ = sync_tx.send(ClientMessage::GameEvent(ev));
+            }
+            // Stream rich PlayerTelemetrySnapshot at ~5Hz (every 4th 20Hz tick) regardless of character selection
+            if sync_tick == 1 || sync_tick % 4 == 0 {
+                if let Some(telemetry) = sync_backend.read_local_telemetry() {
+                    let _ = sync_tx.send(ClientMessage::UpdateTelemetry(telemetry));
+                }
             }
             let has_char = sync_state.read().unwrap().active_character.is_some();
             if has_char {

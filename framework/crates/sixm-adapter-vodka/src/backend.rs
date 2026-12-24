@@ -240,6 +240,15 @@ impl GameBackend for VodkaGameBackend {
             .unwrap_or_default()
     }
 
+    fn read_local_telemetry(&self) -> Option<sixm_protocol::PlayerTelemetrySnapshot> {
+        self.breaker
+            .run_guarded(std::panic::AssertUnwindSafe(|| {
+                let drv = self.driver.read().unwrap();
+                drv.read_local_telemetry()
+            }))
+            .flatten()
+    }
+
     fn teleport_local(&self, position: sixm_protocol::Vec3, heading: Option<f32>, wait_for_idle: bool) {
         self.queue.push_teleport(position, heading, wait_for_idle);
     }

@@ -4,7 +4,7 @@ use crate::events::{EventBus, EventContext, EventsSnapshotResponse};
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        State,
+        Query, State,
     },
     http::StatusCode,
     response::IntoResponse,
@@ -44,6 +44,7 @@ pub struct ConnectedSession {
     pub health: u16,
     pub armor: u16,
     pub auto_spawn_teleported: bool,
+    pub telemetry: Option<sixm_protocol::PlayerTelemetrySnapshot>,
     pub tx: mpsc::UnboundedSender<ServerMessage>,
 }
 
@@ -383,6 +384,27 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                     let _ = self
                         .domain
                         .update_spatial_position(cid, transform, health, armor, false);
+                }
+            }
+            ClientMessage::UpdateTelemetry(snap) => {
+                let updated = {
+                    let mut sessions = self.sessions.write().unwrap();
+                    if let Some(s) = sessions.get_mut(&session_id) {
+                        s.transform.position = snap.position;
+                        s.transform.velocity = snap.velocity;
+                        s.transform.heading = snap.heading;
+                        s.health = snap.health;
+                        s.armor = snap.armor;
+                        s.telemetry = Some(snap);
+                        s.character_id.map(|cid| (cid, s.transform, s.health, s.armor))
+                    } else {
+                        None
+                    }
+                };
+                if let Some((cid, tf, hp, arm)) = updated {
+                    let _ = self
+                        .domain
+                        .update_spatial_position(cid, tf, hp, arm, false);
                 }
             }
             ClientMessage::SendChat { text } => {
@@ -845,10 +867,144 @@ async fn handle_admin_teleport<S: StoragePort + 'static>(
     )
 }
 
+#[derive(Debug, Serialize)]
+pub struct WorldDataResponse {
+    pub server_name: String,
+    pub tick_count: u64,
+    pub tick_rate_hz: u16,
+    pub ambient_sync_mode: sixm_protocol::AmbientSyncMode,
+    pub connected_sessions: usize,
+    pub world_clock: Option<sixm_protocol::WorldClockDto>,
+    pub default_spawn: sixm_protocol::Vec3,
+    pub default_spawn_heading: f32,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PlayerQuery {
+    #[serde(default)]
+    pub session_id: Option<Uuid>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PlayerDataResponse {
+    pub session_id: Uuid,
+    pub character_id: Option<Uuid>,
+    pub display_name: Option<String>,
+    pub transform: EntityTransform,
+    pub health: u16,
+    pub armor: u16,
+    pub telemetry: Option<sixm_protocol::PlayerTelemetrySnapshot>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EventsQuery {
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct EventCatalogResponse {
+    pub total_kinds: usize,
+    pub kinds: Vec<&'static str>,
+}
+
+async fn handle_world<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+) -> Json<WorldDataResponse> {
+    let sessions = state.sessions.read().unwrap();
+    let world_clock = sessions
+        .values()
+        .find_map(|s| s.telemetry.as_ref().map(|t| t.world_clock));
+    Json(WorldDataResponse {
+        server_name: state.config.server_name.clone(),
+        tick_count: state.tick_counter.load(Ordering::Relaxed),
+        tick_rate_hz: state.config.tick_rate_hz,
+        ambient_sync_mode: state.config.ambient_sync_mode,
+        connected_sessions: sessions.len(),
+        world_clock,
+        default_spawn: state.config.default_spawn,
+        default_spawn_heading: state.config.default_spawn_heading,
+    })
+}
+
+async fn handle_player<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Query(q): Query<PlayerQuery>,
+) -> Result<Json<PlayerDataResponse>, StatusCode> {
+    let sessions = state.sessions.read().unwrap();
+    let target = if let Some(sid) = q.session_id {
+        sessions.get(&sid)
+    } else {
+        sessions
+            .values()
+            .find(|s| {
+                !s.display_name
+                    .as_deref()
+                    .map(|n| n.to_ascii_lowercase().contains("bot"))
+                    .unwrap_or(false)
+            })
+            .or_else(|| sessions.values().next())
+    };
+    let Some(s) = target else {
+        return Err(StatusCode::NOT_FOUND);
+    };
+    Ok(Json(PlayerDataResponse {
+        session_id: s.session_id,
+        character_id: s.character_id,
+        display_name: s.display_name.clone(),
+        transform: s.transform,
+        health: s.health,
+        armor: s.armor,
+        telemetry: s.telemetry.clone(),
+    }))
+}
+
+async fn handle_entities<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+) -> Json<Vec<PlayerDataResponse>> {
+    let sessions = state.sessions.read().unwrap();
+    let list = sessions
+        .values()
+        .map(|s| PlayerDataResponse {
+            session_id: s.session_id,
+            character_id: s.character_id,
+            display_name: s.display_name.clone(),
+            transform: s.transform,
+            health: s.health,
+            armor: s.armor,
+            telemetry: s.telemetry.clone(),
+        })
+        .collect();
+    Json(list)
+}
+
+async fn handle_events_catalog() -> Json<EventCatalogResponse> {
+    let kinds: Vec<&'static str> = GameEventKind::ALL.iter().map(|k| k.as_str()).collect();
+    Json(EventCatalogResponse {
+        total_kinds: kinds.len(),
+        kinds,
+    })
+}
+
 async fn handle_events<S: StoragePort + 'static>(
     State(state): State<Arc<RpServerState<S>>>,
+    Query(q): Query<EventsQuery>,
 ) -> Json<EventsSnapshotResponse> {
-    Json(state.events.snapshot())
+    let mut snap = state.events.snapshot();
+    if let Some(ref kind_filter) = q.kind {
+        let needle = kind_filter.trim().to_ascii_lowercase();
+        snap.recent
+            .retain(|ev| ev.event_name().to_ascii_lowercase() == needle);
+    }
+    if let Some(limit) = q.limit {
+        if snap.recent.len() > limit {
+            let start = snap.recent.len() - limit;
+            snap.recent = snap.recent.split_off(start);
+        }
+    }
+    Json(snap)
 }
 
 async fn handle_ws_upgrade<S: StoragePort + 'static>(
@@ -878,6 +1034,7 @@ async fn handle_ws_connection<S: StoragePort + 'static>(
                 health: 100,
                 armor: 0,
                 auto_spawn_teleported: false,
+                telemetry: None,
                 tx,
             },
         );
@@ -937,7 +1094,11 @@ pub fn build_router<S: StoragePort + 'static>(state: Arc<RpServerState<S>>) -> R
     let mut app = Router::new()
         .route("/health", get(handle_health))
         .route("/api/status", get(handle_status::<S>))
+        .route("/api/world", get(handle_world::<S>))
+        .route("/api/player", get(handle_player::<S>))
+        .route("/api/entities", get(handle_entities::<S>))
         .route("/api/events", get(handle_events::<S>))
+        .route("/api/events/catalog", get(handle_events_catalog))
         .route("/api/sessions", get(handle_sessions::<S>))
         .route("/api/admin/teleport", post(handle_admin_teleport::<S>))
         .route("/ws", get(handle_ws_upgrade::<S>))

@@ -42,6 +42,7 @@ mod tests {
                 health: 100,
                 armor: 0,
                 auto_spawn_teleported: false,
+                telemetry: None,
                 tx,
             },
         );
@@ -79,6 +80,7 @@ mod tests {
                     health: 100,
                     armor: 0,
                     auto_spawn_teleported: false,
+                    telemetry: None,
                     tx,
                 },
             );

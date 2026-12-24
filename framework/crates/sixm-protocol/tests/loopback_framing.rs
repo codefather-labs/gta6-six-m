@@ -124,12 +124,43 @@ async fn game_event_contract_loopback_with_callback() {
 
         verified_kinds += 1;
     }
-    assert_eq!(verified_kinds, 13);
+    assert_eq!(verified_kinds, 21);
+
+    let telemetry = sixm_protocol::PlayerTelemetrySnapshot {
+        position: Vec3 { x: -2338.396, y: -5542.957, z: 2.922 },
+        velocity: Vec3 { x: 1.5, y: 0.0, z: 0.0 },
+        speed_mps: 1.5,
+        heading: 4.20,
+        health: 170,
+        armor: 25,
+        wanted_level: 2,
+        weapon_hash: 0x1B06D571,
+        motion: sixm_protocol::PlayerMotionFlags {
+            is_idle: false,
+            is_running: true,
+            ..Default::default()
+        },
+        world_clock: sixm_protocol::WorldClockDto {
+            hours: 14,
+            minutes: 30,
+            seconds: 45,
+        },
+        ped_handle_hex: "0x000200036b2da6d3:0f75da0b4d70cbb6".into(),
+        tick: 1000,
+        timestamp_ms: 1798154000000,
+    };
+    let t_msg = ClientMessage::UpdateTelemetry(telemetry.clone());
+    let t_json = encode_frame(&t_msg, FrameCodec::Json).unwrap();
+    let (_, _, dec_json): (u16, FrameCodec, ClientMessage) = decode_frame(&t_json).unwrap();
+    assert_eq!(dec_json, t_msg);
+    let t_mp = encode_frame(&t_msg, FrameCodec::MsgPack).unwrap();
+    let (_, _, dec_mp): (u16, FrameCodec, ClientMessage) = decode_frame(&t_mp).unwrap();
+    assert_eq!(dec_mp, t_msg);
 
     maybe_emit_debug_callback(
-        "sixm-events-proto",
+        "sixm-telemetry-proto",
         &format!(
-            "SixM GameEvent protocol verified: all {} GameEventKind variants round-tripped via ClientMessage (MsgPack), ServerMessage (JSON), and NuiEnvelope",
+            "SixM Telemetry & Event protocol verified: all {} GameEventKind variants + PlayerTelemetrySnapshot round-tripped via JSON and MsgPack",
             verified_kinds
         ),
     )

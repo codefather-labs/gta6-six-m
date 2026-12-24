@@ -8,7 +8,9 @@ use crate::signatures::scarlett_1_0_2_1::{
     SCRIPT_TICK_RVA,
 };
 use sixm_client_core::LocalPlayerSample;
-use sixm_protocol::{EntityTransform, GameEvent, Vec3};
+use sixm_protocol::{
+    EntityTransform, GameEvent, PlayerMotionFlags, PlayerTelemetrySnapshot, Vec3, WorldClockDto,
+};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr};
@@ -48,6 +50,9 @@ pub trait ScarlettDriver: Send + Sync {
     fn apply_tick_commands(&self, commands: &[GameTickCommand]);
     fn drain_events(&self) -> Vec<GameEvent> {
         Vec::new()
+    }
+    fn read_local_telemetry(&self) -> Option<PlayerTelemetrySnapshot> {
+        None
     }
 }
 
@@ -167,6 +172,12 @@ struct EngineState {
     tracker: PlayerLifecycleTracker,
     native_tap: Box<dyn NativeEventTap>,
     cached_local_sample: LocalPlayerSample,
+    cached_telemetry: PlayerTelemetrySnapshot,
+    prev_pos: Option<(Vec3, i64)>,
+    last_slow_poll_ms: i64,
+    cached_clock: WorldClockDto,
+    cached_wanted_level: u8,
+    cached_weapon_hash: u32,
     tick_count: u64,
     pending_teleport: Option<(Vec3, Option<f32>, bool)>,
 }
@@ -209,6 +220,12 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                 tracker,
                 native_tap,
                 cached_local_sample: LocalPlayerSample::default(),
+                cached_telemetry: PlayerTelemetrySnapshot::default(),
+                prev_pos: None,
+                last_slow_poll_ms: 0,
+                cached_clock: WorldClockDto::default(),
+                cached_wanted_level: 0,
+                cached_weapon_hash: 0,
                 tick_count: 0,
                 pending_teleport: None,
             }),
@@ -326,6 +343,10 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
 
     pub fn cached_local_sample(&self) -> LocalPlayerSample {
         self.state.lock().unwrap().cached_local_sample
+    }
+
+    pub fn cached_telemetry(&self) -> PlayerTelemetrySnapshot {
+        self.state.lock().unwrap().cached_telemetry.clone()
     }
 
     pub fn terminated_scripts(&self) -> Vec<String> {
@@ -459,30 +480,196 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
             flags.is_cutscene = ctx.result_bool();
         }
 
+        ctx.reset();
+        ctx.push_handle(ped);
+        if self.invoker.invoke(NativeId::IsPedRunning, &mut ctx) {
+            flags.is_running = ctx.result_bool();
+        }
+
+        ctx.reset();
+        ctx.push_handle(ped);
+        if self.invoker.invoke(NativeId::IsPedSprinting, &mut ctx) {
+            flags.is_sprinting = ctx.result_bool();
+        }
+
+        ctx.reset();
+        ctx.push_handle(ped);
+        if self.invoker.invoke(NativeId::IsPedJumping, &mut ctx) {
+            flags.is_jumping = ctx.result_bool();
+        }
+
+        ctx.reset();
+        ctx.push_handle(ped);
+        if self.invoker.invoke(NativeId::IsPedShooting, &mut ctx) {
+            flags.is_shooting = ctx.result_bool();
+        }
+
+        // Binary-verified RAGE 9 IS_PED_IN_ANY_VEHICLE (0x04BF5E90): (EntityHandle128, bool, bool, bool) -> bool
+        ctx.reset();
+        ctx.push_handle(ped);
+        ctx.push_bool(false);
+        ctx.push_bool(false);
+        ctx.push_bool(false);
+        if self.invoker.invoke(NativeId::IsPedInAnyVehicle, &mut ctx) {
+            flags.is_in_vehicle = ctx.result_bool();
+        }
+
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+
+        let should_poll_slow = {
+            let st = self.state.lock().unwrap();
+            st.last_slow_poll_ms == 0 || now_ms.saturating_sub(st.last_slow_poll_ms) >= 100
+        };
+
+        let (world_clock, wanted_level, weapon_hash) = if should_poll_slow {
+            // Binary-verified PLAYER::GET_PLAYER_WANTED_LEVEL (0x03E885A0) takes EntityHandle128!
+            ctx.reset();
+            ctx.push_handle(ped);
+            let wanted = if self.invoker.invoke(NativeId::GetPlayerWantedLevel, &mut ctx) {
+                ctx.result_i32().clamp(0, 6) as u8
+            } else {
+                0
+            };
+
+            // Binary-verified WEAPON::GET_CURRENT_PED_WEAPON (0x04A82950): (EntityHandle128, *mut u32, i32, bool) -> bool
+            let mut wep_hash: u32 = 0;
+            ctx.reset();
+            ctx.push_handle(ped);
+            ctx.push_ptr(&mut wep_hash as *mut u32);
+            ctx.push_i32(0);
+            ctx.push_bool(false);
+            let _ = self.invoker.invoke(NativeId::GetCurrentPedWeapon, &mut ctx);
+
+            // Binary-verified CLOCK::GET_CLOCK_HOURS/MINUTES/SECONDS (0 args -> i32)
+            ctx.reset();
+            let hours = if self.invoker.invoke(NativeId::GetClockHours, &mut ctx) {
+                ctx.result_i32().clamp(0, 23) as u8
+            } else {
+                0
+            };
+            ctx.reset();
+            let minutes = if self.invoker.invoke(NativeId::GetClockMinutes, &mut ctx) {
+                ctx.result_i32().clamp(0, 59) as u8
+            } else {
+                0
+            };
+            ctx.reset();
+            let seconds = if self.invoker.invoke(NativeId::GetClockSeconds, &mut ctx) {
+                ctx.result_i32().clamp(0, 59) as u8
+            } else {
+                0
+            };
+
+            let clk = WorldClockDto {
+                hours,
+                minutes,
+                seconds,
+            };
+            let mut st = self.state.lock().unwrap();
+            st.last_slow_poll_ms = now_ms;
+            st.cached_clock = clk;
+            st.cached_wanted_level = wanted;
+            st.cached_weapon_hash = wep_hash;
+            (clk, wanted, wep_hash)
+        } else {
+            let st = self.state.lock().unwrap();
+            (st.cached_clock, st.cached_wanted_level, st.cached_weapon_hash)
+        };
+
+        flags.wanted_level = wanted_level;
+        flags.weapon_hash = weapon_hash;
+
         {
             let mut st = self.state.lock().unwrap();
+            // Compute deterministic 3D velocity & speed from delta position / delta time
+            let mut vel = Vec3::default();
+            let mut speed_mps = 0.0f32;
+            if let Some((prev_p, prev_ts)) = st.prev_pos {
+                let dt_ms = now_ms.saturating_sub(prev_ts);
+                if dt_ms >= 16 {
+                    let dt = dt_ms as f32 / 1000.0;
+                    let dx = sample.transform.position.x - prev_p.x;
+                    let dy = sample.transform.position.y - prev_p.y;
+                    let dz = sample.transform.position.z - prev_p.z;
+                    let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+                    if dist < 50.0 {
+                        vel = Vec3 {
+                            x: dx / dt,
+                            y: dy / dt,
+                            z: dz / dt,
+                        };
+                        speed_mps = dist / dt;
+                    }
+                    st.prev_pos = Some((sample.transform.position, now_ms));
+                }
+            } else {
+                st.prev_pos = Some((sample.transform.position, now_ms));
+            }
+            sample.transform.velocity = vel;
+            sample.transform.on_foot = !flags.is_in_vehicle;
+
             st.cached_local_sample = sample;
             st.tick_count = st.tick_count.saturating_add(1);
             st.tracker.observe_local_player(ped.low_i32(), sample);
             st.tracker.observe_character_state(ped.low_i32(), sample, flags);
+
+            st.cached_telemetry = PlayerTelemetrySnapshot {
+                position: sample.transform.position,
+                velocity: vel,
+                speed_mps,
+                heading: sample.transform.heading,
+                health: sample.health,
+                armor: sample.armor,
+                wanted_level,
+                weapon_hash,
+                motion: PlayerMotionFlags {
+                    is_idle: st.tracker.is_idle(),
+                    is_still: flags.is_still,
+                    is_stopped: flags.is_stopped,
+                    is_running: flags.is_running,
+                    is_sprinting: flags.is_sprinting,
+                    is_jumping: flags.is_jumping,
+                    is_in_air: flags.is_in_air,
+                    is_swimming: flags.is_swimming,
+                    is_ragdoll: flags.is_ragdoll,
+                    is_shooting: flags.is_shooting,
+                    is_in_vehicle: flags.is_in_vehicle,
+                    is_cutscene: flags.is_cutscene,
+                },
+                world_clock,
+                ped_handle_hex: format!("0x{:016x}:{:016x}", ped.hi, ped.lo),
+                tick: st.tick_count,
+                timestamp_ms: now_ms,
+            };
+
             if st.tick_count == 1 || st.tick_count % 300 == 0 {
                 crate::append_log_line(&format!(
-                    "[telemetry] tick={} ped=0x{:016x}:{:016x} pos=({:.3}, {:.3}, {:.3}) heading={:.2} hp={} armor={} idle={} ragdoll={} swim={} air={} still={} stopped={} cutscene={}",
+                    "[telemetry] tick={} ped=0x{:016x}:{:016x} pos=({:.3}, {:.3}, {:.3}) spd={:.2}m/s hdg={:.2} hp={} arm={} wanted={} wep=0x{:08x} clk={:02}:{:02}:{:02} idle={} run={} spr={} jmp={} sht={} veh={} air={} cut={}",
                     st.tick_count,
                     ped.hi,
                     ped.lo,
                     sample.transform.position.x,
                     sample.transform.position.y,
                     sample.transform.position.z,
+                    speed_mps,
                     sample.transform.heading,
                     sample.health,
                     sample.armor,
+                    wanted_level,
+                    weapon_hash,
+                    world_clock.hours,
+                    world_clock.minutes,
+                    world_clock.seconds,
                     st.tracker.is_idle(),
-                    flags.is_ragdoll,
-                    flags.is_swimming,
+                    flags.is_running,
+                    flags.is_sprinting,
+                    flags.is_jumping,
+                    flags.is_shooting,
+                    flags.is_in_vehicle,
                     flags.is_in_air,
-                    flags.is_still,
-                    flags.is_stopped,
                     flags.is_cutscene,
                 ));
             }
@@ -802,6 +989,10 @@ impl ScarlettDriver for DirectScarlettDriver {
 
     fn drain_events(&self) -> Vec<GameEvent> {
         self.engine.drain_events()
+    }
+
+    fn read_local_telemetry(&self) -> Option<PlayerTelemetrySnapshot> {
+        Some(self.engine.cached_telemetry())
     }
 }
 

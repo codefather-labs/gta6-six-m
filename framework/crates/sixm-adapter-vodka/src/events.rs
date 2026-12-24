@@ -1,7 +1,7 @@
 use sixm_client_core::LocalPlayerSample;
 use sixm_protocol::{
     CharacterStateEventData, DamageEventData, DeathEventData, GameEvent, GameEventKind,
-    HitEventData, SpawnEventData,
+    HitEventData, SpawnEventData, VehicleEventData, WantedLevelEventData, WeaponChangeEventData,
 };
 use std::collections::VecDeque;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -30,7 +30,7 @@ impl NativeEventTap for NoopNativeEventTap {
     }
 }
 
-/// Per-tick character animation & physics state flags sampled from RAGE 9 natives.
+/// Per-tick character animation, locomotion, combat, vehicle & law state flags sampled from RAGE 9 natives.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CharacterStateFlags {
     pub is_ragdoll: bool,
@@ -39,6 +39,13 @@ pub struct CharacterStateFlags {
     pub is_still: bool,
     pub is_stopped: bool,
     pub is_cutscene: bool,
+    pub is_running: bool,
+    pub is_sprinting: bool,
+    pub is_jumping: bool,
+    pub is_shooting: bool,
+    pub is_in_vehicle: bool,
+    pub wanted_level: u8,
+    pub weapon_hash: u32,
 }
 
 /// Deterministic per-tick player lifecycle & combat detector (CON-6).
@@ -58,6 +65,13 @@ pub struct PlayerLifecycleTracker {
     is_ragdoll: bool,
     is_swimming: bool,
     is_in_air: bool,
+    is_running: bool,
+    is_sprinting: bool,
+    is_jumping: bool,
+    is_shooting: bool,
+    is_in_vehicle: bool,
+    last_wanted_level: Option<u8>,
+    last_weapon_hash: Option<u32>,
     buffer: VecDeque<GameEvent>,
 }
 
@@ -81,6 +95,13 @@ impl PlayerLifecycleTracker {
             is_ragdoll: false,
             is_swimming: false,
             is_in_air: false,
+            is_running: false,
+            is_sprinting: false,
+            is_jumping: false,
+            is_shooting: false,
+            is_in_vehicle: false,
+            last_wanted_level: None,
+            last_weapon_hash: None,
             buffer: VecDeque::with_capacity(64),
         }
     }
@@ -313,10 +334,142 @@ impl PlayerLifecycleTracker {
         }
         self.is_in_air = flags.is_in_air;
 
+        if flags.is_jumping && !self.is_jumping {
+            if let Ok(ev) = GameEvent::with_typed_payload(
+                GameEventKind::OnJump,
+                ts,
+                &CharacterStateEventData {
+                    position: pos,
+                    heading,
+                    state: "jump".into(),
+                    ped_handle,
+                },
+            ) {
+                self.push_event(ev);
+            }
+        }
+        self.is_jumping = flags.is_jumping;
+
+        if flags.is_running && !self.is_running {
+            if let Ok(ev) = GameEvent::with_typed_payload(
+                GameEventKind::OnRun,
+                ts,
+                &CharacterStateEventData {
+                    position: pos,
+                    heading,
+                    state: "run".into(),
+                    ped_handle,
+                },
+            ) {
+                self.push_event(ev);
+            }
+        }
+        self.is_running = flags.is_running;
+
+        if flags.is_sprinting && !self.is_sprinting {
+            if let Ok(ev) = GameEvent::with_typed_payload(
+                GameEventKind::OnSprint,
+                ts,
+                &CharacterStateEventData {
+                    position: pos,
+                    heading,
+                    state: "sprint".into(),
+                    ped_handle,
+                },
+            ) {
+                self.push_event(ev);
+            }
+        }
+        self.is_sprinting = flags.is_sprinting;
+
+        if flags.is_shooting && !self.is_shooting {
+            if let Ok(ev) = GameEvent::with_typed_payload(
+                GameEventKind::OnShoot,
+                ts,
+                &CharacterStateEventData {
+                    position: pos,
+                    heading,
+                    state: "shoot".into(),
+                    ped_handle,
+                },
+            ) {
+                self.push_event(ev);
+            }
+        }
+        self.is_shooting = flags.is_shooting;
+
+        if flags.is_in_vehicle && !self.is_in_vehicle {
+            if let Ok(ev) = GameEvent::with_typed_payload(
+                GameEventKind::OnEnterVehicle,
+                ts,
+                &VehicleEventData {
+                    in_vehicle: true,
+                    position: pos,
+                    heading,
+                    ped_handle,
+                },
+            ) {
+                self.push_event(ev);
+            }
+        } else if !flags.is_in_vehicle && self.is_in_vehicle {
+            if let Ok(ev) = GameEvent::with_typed_payload(
+                GameEventKind::OnExitVehicle,
+                ts,
+                &VehicleEventData {
+                    in_vehicle: false,
+                    position: pos,
+                    heading,
+                    ped_handle,
+                },
+            ) {
+                self.push_event(ev);
+            }
+        }
+        self.is_in_vehicle = flags.is_in_vehicle;
+
+        if let Some(prev_wanted) = self.last_wanted_level {
+            if prev_wanted != flags.wanted_level {
+                if let Ok(ev) = GameEvent::with_typed_payload(
+                    GameEventKind::OnWantedLevelChange,
+                    ts,
+                    &WantedLevelEventData {
+                        old_level: prev_wanted,
+                        new_level: flags.wanted_level,
+                        position: pos,
+                        ped_handle,
+                    },
+                ) {
+                    self.push_event(ev);
+                }
+            }
+        }
+        self.last_wanted_level = Some(flags.wanted_level);
+
+        if let Some(prev_weapon) = self.last_weapon_hash {
+            if prev_weapon != flags.weapon_hash {
+                if let Ok(ev) = GameEvent::with_typed_payload(
+                    GameEventKind::OnWeaponChange,
+                    ts,
+                    &WeaponChangeEventData {
+                        old_weapon_hash: prev_weapon,
+                        new_weapon_hash: flags.weapon_hash,
+                        position: pos,
+                        ped_handle,
+                    },
+                ) {
+                    self.push_event(ev);
+                }
+            }
+        }
+        self.last_weapon_hash = Some(flags.weapon_hash);
+
         let idle_candidate = !flags.is_cutscene
             && !flags.is_ragdoll
             && !flags.is_swimming
             && !flags.is_in_air
+            && !flags.is_running
+            && !flags.is_sprinting
+            && !flags.is_jumping
             && (flags.is_still || flags.is_stopped);
 
         if idle_candidate {

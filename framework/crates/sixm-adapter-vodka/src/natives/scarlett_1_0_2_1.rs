@@ -39,6 +39,19 @@ pub enum NativeId {
     IsEntityInAir,
     IsPedStill,
     IsPedStopped,
+    IsPedShooting,
+    IsPedInAnyVehicle,
+    IsPedJumping,
+    IsPedRunning,
+    IsPedSprinting,
+    GetClockHours,
+    GetClockMinutes,
+    GetClockSeconds,
+    GetPlayerWantedLevel,
+    GetVehicleBodyHealth,
+    GetVehicleEngineHealth,
+    GetCurrentPedWeapon,
+    GetBestPedWeapon,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -49,7 +62,7 @@ pub struct NativeEntry {
     pub rva: u32,
 }
 
-/// 32 binary-verified RAGE 9 native handler RVAs for `Game/game_scarlett_master.exe` (`1.0.2.1`,
+/// 50 binary-verified RAGE 9 native handler RVAs for `Game/game_scarlett_master.exe` (`1.0.2.1`,
 /// SHA-256 `e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993`).
 pub const SCARLETT_1_0_2_1_NATIVES: &[NativeEntry] = &[
     NativeEntry { id: NativeId::PlayerId, name: "PLAYER::PLAYER_ID", hash: 0xBE0F39BFDF49C015, rva: 0x022D_3120 },
@@ -89,6 +102,19 @@ pub const SCARLETT_1_0_2_1_NATIVES: &[NativeEntry] = &[
     NativeEntry { id: NativeId::IsEntityInAir, name: "ENTITY::IS_ENTITY_IN_AIR", hash: 0xB68DFF497791C813, rva: 0x03C0_DED0 },
     NativeEntry { id: NativeId::IsPedStill, name: "TASK::IS_PED_STILL", hash: 0x1070FE7F53D6DAC1, rva: 0x044C_0940 },
     NativeEntry { id: NativeId::IsPedStopped, name: "PED::IS_PED_STOPPED", hash: 0x0B475DEBACF6BB09, rva: 0x04BD_19B0 },
+    NativeEntry { id: NativeId::IsPedShooting, name: "PED::IS_PED_SHOOTING", hash: 0x32F80E5ECB9E97D7, rva: 0x04BD_1930 },
+    NativeEntry { id: NativeId::IsPedInAnyVehicle, name: "PED::IS_PED_IN_ANY_VEHICLE", hash: 0xE2DA35F466854298, rva: 0x04BF_5E90 },
+    NativeEntry { id: NativeId::IsPedJumping, name: "PED::IS_PED_JUMPING", hash: 0xFF5F4068312543A6, rva: 0x04BD_0EA0 },
+    NativeEntry { id: NativeId::IsPedRunning, name: "TASK::IS_PED_RUNNING", hash: 0xE890D75D3AD79003, rva: 0x044C_1430 },
+    NativeEntry { id: NativeId::IsPedSprinting, name: "TASK::IS_PED_SPRINTING", hash: 0xD3F03E97A81BA832, rva: 0x044C_14B0 },
+    NativeEntry { id: NativeId::GetClockHours, name: "CLOCK::GET_CLOCK_HOURS", hash: 0x3D4E6E6637D30DF7, rva: 0x03CD_0E10 },
+    NativeEntry { id: NativeId::GetClockMinutes, name: "CLOCK::GET_CLOCK_MINUTES", hash: 0x47DC2440B1E9DDCE, rva: 0x03CD_0E60 },
+    NativeEntry { id: NativeId::GetClockSeconds, name: "CLOCK::GET_CLOCK_SECONDS", hash: 0x9D4A0F7F49EFE541, rva: 0x03CD_0F00 },
+    NativeEntry { id: NativeId::GetPlayerWantedLevel, name: "PLAYER::GET_PLAYER_WANTED_LEVEL", hash: 0xF6740262543ACD06, rva: 0x03E8_85A0 },
+    NativeEntry { id: NativeId::GetVehicleBodyHealth, name: "VEHICLE::GET_VEHICLE_BODY_HEALTH", hash: 0x81CC3E91BDEEC47A, rva: 0x04A8_6150 },
+    NativeEntry { id: NativeId::GetVehicleEngineHealth, name: "VEHICLE::GET_VEHICLE_ENGINE_HEALTH", hash: 0xBC4DDF7E6F240053, rva: 0x04A8_65D0 },
+    NativeEntry { id: NativeId::GetCurrentPedWeapon, name: "WEAPON::GET_CURRENT_PED_WEAPON", hash: 0x465FE2ABC5781BB4, rva: 0x04A8_2950 },
+    NativeEntry { id: NativeId::GetBestPedWeapon, name: "WEAPON::GET_BEST_PED_WEAPON", hash: 0x7477751D7B7C1671, rva: 0x04A8_21A0 },
 ];
 
 pub fn lookup_native_rva(id: NativeId) -> Option<u32> {

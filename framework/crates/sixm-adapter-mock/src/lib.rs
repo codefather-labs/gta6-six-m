@@ -3,7 +3,7 @@ pub mod bot;
 use sixm_client_core::{GameBackend, LocalPlayerSample};
 use sixm_protocol::{
     DamageEventData, DeathEventData, EntityTransform, GameEvent, GameEventKind, HitEventData,
-    SpawnEventData,
+    PlayerMotionFlags, PlayerTelemetrySnapshot, SpawnEventData, WorldClockDto,
 };
 use std::collections::HashMap;
 use std::sync::RwLock;
@@ -221,6 +221,39 @@ impl GameBackend for MockGameBackend {
     fn drain_events(&self) -> Vec<GameEvent> {
         let mut guard = self.pending_events.write().unwrap();
         std::mem::take(&mut *guard)
+    }
+
+    fn read_local_telemetry(&self) -> Option<PlayerTelemetrySnapshot> {
+        let local = *self.local.read().unwrap();
+        let vx = local.transform.velocity.x;
+        let vy = local.transform.velocity.y;
+        let vz = local.transform.velocity.z;
+        let speed = (vx * vx + vy * vy + vz * vz).sqrt();
+        Some(PlayerTelemetrySnapshot {
+            position: local.transform.position,
+            velocity: local.transform.velocity,
+            speed_mps: speed,
+            heading: local.transform.heading,
+            health: local.health,
+            armor: local.armor,
+            wanted_level: 0,
+            weapon_hash: 0,
+            motion: PlayerMotionFlags {
+                is_idle: speed < 0.05,
+                is_still: speed < 0.05,
+                is_stopped: speed < 0.05,
+                is_running: speed >= 0.05,
+                ..Default::default()
+            },
+            world_clock: WorldClockDto {
+                hours: 12,
+                minutes: 0,
+                seconds: 0,
+            },
+            ped_handle_hex: "0x0000000000000000:0000000000000001".into(),
+            tick: 1,
+            timestamp_ms: now_unix_ms(),
+        })
     }
 }
 
