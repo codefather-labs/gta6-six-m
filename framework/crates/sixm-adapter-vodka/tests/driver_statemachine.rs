@@ -490,7 +490,7 @@ async fn compat_spawn_weapon_apparel_and_unknown_event_tap_with_callbacks() {
     use sixm_adapter_vodka::natives::scarlett_1_0_2_1::SCARLETT_1_0_2_1_NATIVES;
     use sixm_protocol::{AdminAction, Vec3};
 
-    assert_eq!(SCARLETT_1_0_2_1_NATIVES.len(), 88);
+    assert_eq!(SCARLETT_1_0_2_1_NATIVES.len(), 97);
 
     let called = std::sync::Arc::new(std::sync::Mutex::new(Vec::<NativeId>::new()));
     let called_clone = called.clone();
@@ -584,6 +584,12 @@ async fn compat_spawn_weapon_apparel_and_unknown_event_tap_with_callbacks() {
             blip_type: 1,
             enabled: false,
         }),
+        GameTickCommand::AdminAction(AdminAction::ReadPhoneState),
+        GameTickCommand::AdminAction(AdminAction::SetPhoneState {
+            state: Some(1),
+            mode: Some(1),
+            destroy: false,
+        }),
     ];
 
     // Tick 1: executes all 4 actions + polls unknown events once
@@ -619,6 +625,14 @@ async fn compat_spawn_weapon_apparel_and_unknown_event_tap_with_callbacks() {
         NativeId::SetStoryCharacterTemperamentSuppressed,
         NativeId::RequestThreadExit,
         NativeId::SetBlipTypeEnabled,
+        NativeId::IsPedMobilePhoneActive,
+        NativeId::CanPedUseMobilePhone,
+        NativeId::GetMobilePhoneStateForPed,
+        NativeId::GetPlayerMobilePhoneMode,
+        NativeId::GetMobilePhoneModelForPed,
+        NativeId::GetTextMessageSlotCount,
+        NativeId::SetMobilePhoneStateForPed,
+        NativeId::SetPlayerMobilePhoneMode,
     ] {
         assert!(list.contains(&expected), "expected native {:?} to be called", expected);
     }

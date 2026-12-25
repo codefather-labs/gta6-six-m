@@ -248,6 +248,34 @@ async fn server_catalog_validation_and_ownership_e2e_with_callbacks() {
         .unwrap();
     assert_eq!(scripts.status(), reqwest::StatusCode::OK);
 
+    // 7. Mobile Phone Contacts, SMS & Welcome-on-Connect
+    let c_add = http
+        .post(format!("{base}/api/phone/contacts"))
+        .json(&serde_json::json!({ "player": "local_player", "name": "Lucia", "number": "305-555-0199" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(c_add.status(), reqwest::StatusCode::OK);
+
+    let sms_send = http
+        .post(format!("{base}/api/phone/sms"))
+        .json(&serde_json::json!({ "player": "local_player", "from": "Lucia", "text": "Meet me at Bayside!", "open_phone": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sms_send.status(), reqwest::StatusCode::OK);
+
+    let sms_inbox: serde_json::Value = http
+        .get(format!("{base}/api/phone/sms?player=local_player"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    // Should contain auto-welcome SMS on connect + Lucia's SMS (>= 2)
+    assert!(sms_inbox["count"].as_u64().unwrap() >= 2);
+
     maybe_emit_debug_callback(
         "sixm-compat-server",
         "SixM Compatibility & Catalog HTTP API verified: /api/catalog/{vehicles,weapons,apparel,businesses,properties}, HTTP 400 crash-safe guard on invalid mods, live WS dispatch for SpawnVehicle & GiveWeaponWithMods",

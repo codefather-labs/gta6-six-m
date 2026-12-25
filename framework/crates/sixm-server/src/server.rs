@@ -1,4 +1,4 @@
-use crate::catalog::{parse_hex_u32, CatalogRegistry, OwnedVehicleRecord, ProbeRecordRequest};
+use crate::catalog::{parse_hex_u32, CatalogRegistry, OwnedVehicleRecord, PhoneContact, PhoneSms, ProbeRecordRequest};
 use crate::config::ServerConfig;
 use crate::debug_router::{debug_routes, DebugGate};
 use crate::events::{EventBus, EventContext, EventsSnapshotResponse};
@@ -226,6 +226,25 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                     );
                     let stamped = self.events.dispatch(&ctx, connect_ev);
                     self.broadcast_game_event(stamped);
+
+                    // Auto-deliver Welcome SMS on player connect
+                    let welcome_sms = self.catalog.push_phone_sms(
+                        "local_player",
+                        PhoneSms {
+                            id: Uuid::new_v4().to_string(),
+                            from: "Leonida Dispatch".into(),
+                            to: "local_player".into(),
+                            text: format!("Welcome to {}! Your phone is online.", self.config.server_name),
+                            timestamp_ms: Utc::now().timestamp_millis(),
+                        },
+                    );
+                    let sms_ev = GameEvent::custom(
+                        "phone_sms",
+                        welcome_sms.timestamp_ms,
+                        serde_json::to_value(&welcome_sms).unwrap_or_default(),
+                    );
+                    let stamped_sms = self.events.dispatch(&ctx, sms_ev);
+                    let _ = tx.send(ServerMessage::GameEvent(stamped_sms));
                 }
                 Err(e) => {
                     let _ = tx.send(ServerMessage::Error {
@@ -2039,6 +2058,132 @@ async fn handle_admin_blips_type<S: StoragePort + 'static>(
     )
 }
 
+#[derive(Debug, Deserialize)]
+struct AdminPhoneStateRequest {
+    #[serde(default)]
+    session_id: Option<Uuid>,
+    #[serde(default)]
+    read_only: bool,
+    #[serde(default)]
+    state: Option<i32>,
+    #[serde(default)]
+    mode: Option<i32>,
+    #[serde(default)]
+    destroy: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct PhoneContactAddRequest {
+    #[serde(default = "default_player_key")]
+    player: String,
+    name: String,
+    number: String,
+    #[serde(default)]
+    avatar: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct PhoneSmsSendRequest {
+    #[serde(default = "default_player_key")]
+    player: String,
+    from: String,
+    text: String,
+    #[serde(default)]
+    open_phone: bool,
+    #[serde(default)]
+    session_id: Option<Uuid>,
+}
+
+async fn handle_admin_phone_state<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminPhoneStateRequest>,
+) -> (StatusCode, Json<AdminCommandResponse>) {
+    let action = if req.read_only || (req.state.is_none() && req.mode.is_none() && !req.destroy) {
+        sixm_protocol::AdminAction::ReadPhoneState
+    } else {
+        sixm_protocol::AdminAction::SetPhoneState {
+            state: req.state,
+            mode: req.mode,
+            destroy: req.destroy,
+        }
+    };
+    dispatch_admin_to_session(&state, req.session_id, action, "phone_state")
+}
+
+async fn handle_phone_contacts_list<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Query(q): Query<PlayerAssetsQuery>,
+) -> Json<serde_json::Value> {
+    let key = q.player.unwrap_or_else(default_player_key);
+    let contacts = state.catalog.list_phone_contacts(&key);
+    Json(serde_json::json!({ "player": key, "count": contacts.len(), "contacts": contacts }))
+}
+
+async fn handle_phone_contacts_add<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<PhoneContactAddRequest>,
+) -> Json<serde_json::Value> {
+    let contact = state.catalog.add_phone_contact(
+        &req.player,
+        PhoneContact {
+            id: Uuid::new_v4().to_string(),
+            name: req.name,
+            number: req.number,
+            avatar: req.avatar,
+        },
+    );
+    Json(serde_json::json!({ "ok": true, "player": req.player, "contact": contact }))
+}
+
+async fn handle_phone_sms_list<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Query(q): Query<PlayerAssetsQuery>,
+) -> Json<serde_json::Value> {
+    let key = q.player.unwrap_or_else(default_player_key);
+    let messages = state.catalog.list_phone_sms(&key);
+    Json(serde_json::json!({ "player": key, "count": messages.len(), "messages": messages }))
+}
+
+async fn handle_phone_sms_send<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<PhoneSmsSendRequest>,
+) -> Json<serde_json::Value> {
+    let ts = Utc::now().timestamp_millis();
+    let sms = state.catalog.push_phone_sms(
+        &req.player,
+        PhoneSms {
+            id: Uuid::new_v4().to_string(),
+            from: req.from,
+            to: req.player.clone(),
+            text: req.text,
+            timestamp_ms: ts,
+        },
+    );
+    let ev = GameEvent::custom("phone_sms", ts, serde_json::to_value(&sms).unwrap_or_default());
+    let stamped = state.events.dispatch(
+        &EventContext {
+            session_id: Uuid::nil(),
+            account_id: None,
+            character_id: None,
+        },
+        ev,
+    );
+    state.broadcast_game_event(stamped);
+    if req.open_phone {
+        let _ = dispatch_admin_to_session(
+            &state,
+            req.session_id,
+            sixm_protocol::AdminAction::SetPhoneState {
+                state: Some(1),
+                mode: Some(1),
+                destroy: false,
+            },
+            "phone_open_for_sms",
+        );
+    }
+    Json(serde_json::json!({ "ok": true, "sms": sms }))
+}
+
 async fn handle_ws_upgrade<S: StoragePort + 'static>(
     ws: WebSocketUpgrade,
     State(state): State<Arc<RpServerState<S>>>,
@@ -2163,6 +2308,9 @@ pub fn build_router<S: StoragePort + 'static>(state: Arc<RpServerState<S>>) -> R
         .route("/api/admin/scripts/list", post(handle_admin_scripts_list::<S>))
         .route("/api/admin/scripts/terminate", post(handle_admin_scripts_terminate::<S>))
         .route("/api/admin/blips/type", post(handle_admin_blips_type::<S>))
+        .route("/api/admin/phone/state", post(handle_admin_phone_state::<S>))
+        .route("/api/phone/contacts", get(handle_phone_contacts_list::<S>).post(handle_phone_contacts_add::<S>))
+        .route("/api/phone/sms", get(handle_phone_sms_list::<S>).post(handle_phone_sms_send::<S>))
         .route("/ws", get(handle_ws_upgrade::<S>))
         .with_state(state.clone());
 

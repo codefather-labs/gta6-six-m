@@ -1403,6 +1403,93 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                 ctx.push_bool(*enabled);
                 self.invoker.invoke(NativeId::SetBlipTypeEnabled, ctx);
             }
+            AdminAction::ReadPhoneState => {
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                ctx.reset();
+                ctx.push_handle(ped);
+                let is_active = self.invoker.invoke(NativeId::IsPedMobilePhoneActive, ctx)
+                    && ctx.result_bool();
+
+                ctx.reset();
+                ctx.push_handle(ped);
+                let can_use =
+                    self.invoker.invoke(NativeId::CanPedUseMobilePhone, ctx) && ctx.result_bool();
+
+                ctx.reset();
+                ctx.push_handle(ped);
+                let state = if self.invoker.invoke(NativeId::GetMobilePhoneStateForPed, ctx) {
+                    ctx.result_i32()
+                } else {
+                    -1
+                };
+
+                ctx.reset();
+                ctx.push_handle(ped);
+                let mode = if self.invoker.invoke(NativeId::GetPlayerMobilePhoneMode, ctx) {
+                    ctx.result_i32()
+                } else {
+                    -1
+                };
+
+                ctx.reset();
+                ctx.push_handle(ped);
+                let model_hash = if self.invoker.invoke(NativeId::GetMobilePhoneModelForPed, ctx) {
+                    ctx.result_u64() as u32
+                } else {
+                    0
+                };
+
+                ctx.reset();
+                let sms_slots = if self.invoker.invoke(NativeId::GetTextMessageSlotCount, ctx) {
+                    ctx.result_i32()
+                } else {
+                    0
+                };
+
+                st.tracker.push_event(GameEvent::custom(
+                    "phone_state",
+                    ts,
+                    serde_json::json!({
+                        "is_active": is_active,
+                        "can_use": can_use,
+                        "state": state,
+                        "mode": mode,
+                        "model_hash": format!("0x{:08x}", model_hash),
+                        "sms_slot_count": sms_slots,
+                    }),
+                ));
+            }
+            AdminAction::SetPhoneState {
+                state,
+                mode,
+                destroy,
+            } => {
+                if *destroy {
+                    ctx.reset();
+                    ctx.push_handle(ped);
+                    ctx.push_bool(true);
+                    ctx.push_bool(true);
+                    self.invoker.invoke(NativeId::DestroyMobilePhoneForPed, ctx);
+                } else {
+                    if let Some(s) = state {
+                        ctx.reset();
+                        ctx.push_handle(ped);
+                        ctx.push_i32(*s);
+                        self.invoker
+                            .invoke(NativeId::SetMobilePhoneStateForPed, ctx);
+                    }
+                    if let Some(m) = mode {
+                        ctx.reset();
+                        ctx.push_handle(ped);
+                        ctx.push_i32(*m);
+                        self.invoker
+                            .invoke(NativeId::SetPlayerMobilePhoneMode, ctx);
+                    }
+                }
+            }
         }
         crate::append_log_line(&format!(
             "[admin_action] executed ped=0x{:016x}:{:016x} action={:?}",

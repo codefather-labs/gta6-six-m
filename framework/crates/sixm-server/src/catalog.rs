@@ -47,6 +47,31 @@ pub struct ProbeRecordRequest {
     pub note: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PhoneContact {
+    pub id: String,
+    pub name: String,
+    pub number: String,
+    #[serde(default)]
+    pub avatar: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PhoneSms {
+    pub id: String,
+    pub from: String,
+    pub to: String,
+    pub text: String,
+    pub timestamp_ms: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PlayerPhoneBox {
+    pub player_key: String,
+    pub contacts: Vec<PhoneContact>,
+    pub messages: Vec<PhoneSms>,
+}
+
 pub struct CatalogRegistry {
     catalog_dir: PathBuf,
     vehicle_compat: RwLock<Value>,
@@ -55,6 +80,7 @@ pub struct CatalogRegistry {
     properties_businesses: RwLock<Value>,
     missions_scripts: RwLock<Value>,
     ownership: RwLock<HashMap<String, PlayerOwnedAssets>>,
+    phones: RwLock<HashMap<String, PlayerPhoneBox>>,
 }
 
 impl CatalogRegistry {
@@ -73,6 +99,7 @@ impl CatalogRegistry {
             properties_businesses: RwLock::new(properties_businesses),
             missions_scripts: RwLock::new(missions_scripts),
             ownership: RwLock::new(HashMap::new()),
+            phones: RwLock::new(HashMap::new()),
         }
     }
 
@@ -447,6 +474,54 @@ impl CatalogRegistry {
 
     pub fn list_missions(&self) -> Value {
         self.missions_scripts.read().unwrap().clone()
+    }
+
+    pub fn add_phone_contact(&self, player_key: &str, contact: PhoneContact) -> PhoneContact {
+        let mut phones = self.phones.write().unwrap();
+        let box_ref = phones
+            .entry(player_key.to_string())
+            .or_insert_with(|| PlayerPhoneBox {
+                player_key: player_key.to_string(),
+                ..Default::default()
+            });
+        if let Some(existing) = box_ref.contacts.iter_mut().find(|c| c.number == contact.number) {
+            *existing = contact.clone();
+        } else {
+            box_ref.contacts.push(contact.clone());
+        }
+        contact
+    }
+
+    pub fn list_phone_contacts(&self, player_key: &str) -> Vec<PhoneContact> {
+        let phones = self.phones.read().unwrap();
+        phones
+            .get(player_key)
+            .map(|b| b.contacts.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn push_phone_sms(&self, player_key: &str, sms: PhoneSms) -> PhoneSms {
+        let mut phones = self.phones.write().unwrap();
+        let box_ref = phones
+            .entry(player_key.to_string())
+            .or_insert_with(|| PlayerPhoneBox {
+                player_key: player_key.to_string(),
+                ..Default::default()
+            });
+        box_ref.messages.push(sms.clone());
+        if box_ref.messages.len() > 200 {
+            let drain = box_ref.messages.len() - 200;
+            box_ref.messages.drain(0..drain);
+        }
+        sms
+    }
+
+    pub fn list_phone_sms(&self, player_key: &str) -> Vec<PhoneSms> {
+        let phones = self.phones.read().unwrap();
+        phones
+            .get(player_key)
+            .map(|b| b.messages.clone())
+            .unwrap_or_default()
     }
 
     pub fn assign_business(&self, player_key: &str, business_id: &str, now_ms: i64) -> Result<OwnedAssetRecord, String> {

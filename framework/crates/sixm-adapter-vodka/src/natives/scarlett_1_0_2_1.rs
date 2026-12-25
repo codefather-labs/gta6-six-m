@@ -96,6 +96,16 @@ pub enum NativeId {
     SetObjectiveBlipActive,
     SetBlipTypeEnabled,
     SetStoryCharacterTemperamentSuppressed,
+    // Mobile Phone & SMS (journal#70)
+    IsPedMobilePhoneActive,
+    CanPedUseMobilePhone,
+    GetMobilePhoneStateForPed,
+    SetMobilePhoneStateForPed,
+    GetPlayerMobilePhoneMode,
+    SetPlayerMobilePhoneMode,
+    GetMobilePhoneModelForPed,
+    DestroyMobilePhoneForPed,
+    GetTextMessageSlotCount,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -203,6 +213,16 @@ pub const SCARLETT_1_0_2_1_NATIVES: &[NativeEntry] = &[
     NativeEntry { id: NativeId::SetObjectiveBlipActive, name: "MAP::_SET_OBJECTIVE_BLIP_ACTIVE", hash: 0x08D576189DCC9F68, rva: 0x044C_3790 },
     NativeEntry { id: NativeId::SetBlipTypeEnabled, name: "MAP::_SET_BLIP_TYPE_ENABLED", hash: 0xF2E464A4CC623307, rva: 0x044C_2B70 },
     NativeEntry { id: NativeId::SetStoryCharacterTemperamentSuppressed, name: "PLAYER::_SET_STORY_CHARACTER_TEMPERAMENT_SUPPRESSED", hash: 0x7EC277E8679C958F, rva: 0x0450_8D00 },
+    // Mobile Phone & SMS (journal#70)
+    NativeEntry { id: NativeId::IsPedMobilePhoneActive, name: "MOBILE::_IS_PED_MOBILE_PHONE_ACTIVE", hash: 0x7030AF245D52AA90, rva: 0x04C1_8200 },
+    NativeEntry { id: NativeId::CanPedUseMobilePhone, name: "MOBILE::_CAN_PED_USE_MOBILE_PHONE", hash: 0xC8FCA87ACD4A3FA2, rva: 0x04C1_2660 },
+    NativeEntry { id: NativeId::GetMobilePhoneStateForPed, name: "MOBILE::_GET_MOBILE_PHONE_STATE_FOR_PED", hash: 0xA0567FFC02A30D36, rva: 0x04C1_35F0 },
+    NativeEntry { id: NativeId::SetMobilePhoneStateForPed, name: "MOBILE::_SET_MOBILE_PHONE_STATE_FOR_PED", hash: 0xC0E4642E65478112, rva: 0x04C1_6E80 },
+    NativeEntry { id: NativeId::GetPlayerMobilePhoneMode, name: "MOBILE::_GET_PLAYER_MOBILE_PHONE_MODE", hash: 0xEE08AEB317290C94, rva: 0x04C1_3B90 },
+    NativeEntry { id: NativeId::SetPlayerMobilePhoneMode, name: "MOBILE::_SET_PLAYER_MOBILE_PHONE_MODE", hash: 0xFB2F78A04FC0C8EE, rva: 0x04C1_7990 },
+    NativeEntry { id: NativeId::GetMobilePhoneModelForPed, name: "MOBILE::_GET_MOBILE_PHONE_MODEL_FOR_PED", hash: 0xC9C4698B309482AE, rva: 0x04C1_8300 },
+    NativeEntry { id: NativeId::DestroyMobilePhoneForPed, name: "MOBILE::_DESTROY_MOBILE_PHONE_FOR_PED", hash: 0x90BBF18029130F9D, rva: 0x04C1_2E30 },
+    NativeEntry { id: NativeId::GetTextMessageSlotCount, name: "MISC::_GET_TEXT_MESSAGE_SLOT_COUNT", hash: 0x1E39988B8EE0911D, rva: 0x03CD_3550 },
 ];
 
 pub fn lookup_native_rva(id: NativeId) -> Option<u32> {

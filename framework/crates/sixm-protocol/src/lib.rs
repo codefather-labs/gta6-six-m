@@ -630,6 +630,17 @@ pub enum AdminAction {
         blip_type: i32,
         enabled: bool,
     },
+    /// Read live mobile phone state, model hash, mode, and native SMS slot count (`phone_state` event).
+    ReadPhoneState,
+    /// Set physical mobile phone state/mode or destroy phone entity for local ped.
+    SetPhoneState {
+        #[serde(default)]
+        state: Option<i32>,
+        #[serde(default)]
+        mode: Option<i32>,
+        #[serde(default)]
+        destroy: bool,
+    },
 }
 
 fn default_ammo() -> i32 {
