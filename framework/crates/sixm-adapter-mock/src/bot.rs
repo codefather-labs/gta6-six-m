@@ -203,6 +203,7 @@ pub async fn spawn_bot_swarm(cfg: BotSwarmConfig) -> Result<BotSwarm, ClientErro
             .filter(|cid| Some(*cid) != my_cid)
             .collect();
         let shoot_cmd_tx = handle.clone_server_sender();
+        let state_arc = handle.state.clone();
 
         let driver_task = tokio::spawn(async move {
             let start = tokio::time::Instant::now();
@@ -214,10 +215,15 @@ pub async fn spawn_bot_swarm(cfg: BotSwarmConfig) -> Result<BotSwarm, ClientErro
                 let angle = base_angle + elapsed * speed;
                 let tf = orbit_transform(center, radius, angle, speed);
                 let shooting_now = pvp_duel && !peer_targets.is_empty() && (ticks % 30 < 6);
+                let (cur_hp, cur_arm) = state_arc
+                    .read()
+                    .ok()
+                    .and_then(|st| st.active_character.as_ref().map(|c| (c.health, c.armor)))
+                    .unwrap_or((100, 25));
                 backend.set_local_player(LocalPlayerSample {
                     transform: tf,
-                    health: 100,
-                    armor: 25,
+                    health: cur_hp,
+                    armor: cur_arm,
                     weapon_hash: pvp_weapon,
                     motion: sixm_protocol::PlayerMotionFlags {
                         is_running: true,
