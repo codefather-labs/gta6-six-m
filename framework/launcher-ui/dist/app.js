@@ -155,6 +155,26 @@ document.getElementById('quick-connect-input')?.addEventListener('change', e => 
   invokeAction('hero.set_url', { url: e.target.value });
 });
 
+// Native frameless desktop window controls (sixm-desktop.exe via wry window.ipc)
+function postWinIpc(cmd) {
+  try {
+    if (window.ipc && typeof window.ipc.postMessage === 'function') {
+      window.ipc.postMessage(cmd);
+    }
+  } catch {}
+}
+document.getElementById('custom-titlebar')?.addEventListener('mousedown', e => {
+  if (!e.target.closest('.win-btn') && e.button === 0) {
+    postWinIpc('win:drag');
+  }
+});
+document.getElementById('custom-titlebar')?.addEventListener('dblclick', e => {
+  if (!e.target.closest('.win-btn')) postWinIpc('win:maximize');
+});
+document.getElementById('win-min')?.addEventListener('click', () => postWinIpc('win:minimize'));
+document.getElementById('win-max')?.addEventListener('click', () => postWinIpc('win:maximize'));
+document.getElementById('win-close')?.addEventListener('click', () => postWinIpc('win:close'));
+
 // Live WebSocket sync so MCP button clicks update the rendered UI instantaneously!
 function connectWs() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';

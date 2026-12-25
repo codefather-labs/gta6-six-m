@@ -57,8 +57,22 @@ body {
   border: 1px solid rgba(34, 227, 255, 0.3);
 }
 
-.titlebar-controls { display: flex; gap: 14px; font-size: 13px; color: #7e8aa6; }
-.win-btn { cursor: default; user-select: none; }
+.titlebar-controls { display: flex; gap: 4px; font-size: 13px; color: #8f9bb8; }
+.win-btn {
+  width: 30px;
+  height: 24px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 14px;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.win-btn:hover { background: rgba(255, 255, 255, 0.08); color: #ffffff; }
+.win-btn.win-close:hover { background: #e53955; color: #ffffff; }
 
 .launcher-body {
   display: flex;

@@ -6,11 +6,19 @@ use std::sync::mpsc;
 use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
-    event_loop::{ControlFlow, EventLoop},
+    event_loop::{ControlFlow, EventLoopBuilder},
     window::{Theme, WindowBuilder},
 };
 use tracing::info;
 use wry::WebViewBuilder;
+
+#[derive(Debug)]
+enum WinCmd {
+    Drag,
+    Minimize,
+    ToggleMaximize,
+    Close,
+}
 
 pub fn build_desktop_launcher_config() -> LauncherUiConfig {
     let game_root = PathBuf::from(
@@ -68,7 +76,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     std::future::pending::<()>().await;
                 }
                 Err(_) => {
-                    // Reuse already-running local bridge on preferred port (e.g. --dev-slice)
                     let url = format!("http://{}/", preferred);
                     info!(%url, "sixm-desktop attaching to existing local launcher bridge");
                     let _ = addr_tx.send(url);
@@ -82,11 +89,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .recv()
         .unwrap_or_else(|_| "http://127.0.0.1:7795/".to_string());
 
-    let event_loop = EventLoop::new();
+    let event_loop = EventLoopBuilder::<WinCmd>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+
+    // Frameless native Windows desktop window (no system titlebar; custom 6M chrome handles drag/min/max/close)
     let window = WindowBuilder::new()
         .with_title("6M — Leonida RP Framework")
         .with_inner_size(LogicalSize::new(1240.0, 740.0))
         .with_min_inner_size(LogicalSize::new(1024.0, 640.0))
+        .with_decorations(false)
         .with_theme(Some(Theme::Dark))
         .build(&event_loop)?;
 
@@ -94,18 +105,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_url(&ui_url)
         .with_background_color((11, 14, 22, 255))
         .with_devtools(cfg!(debug_assertions))
+        .with_ipc_handler(move |req| {
+            let body = req.body().as_str();
+            let cmd = match body {
+                "win:drag" => Some(WinCmd::Drag),
+                "win:minimize" => Some(WinCmd::Minimize),
+                "win:maximize" => Some(WinCmd::ToggleMaximize),
+                "win:close" => Some(WinCmd::Close),
+                _ => None,
+            };
+            if let Some(c) = cmd {
+                let _ = proxy.send_event(c);
+            }
+        })
         .build(&window)?;
 
-    info!(%ui_url, "sixm-desktop native Windows WebView2 window launched");
+    info!(%ui_url, "sixm-desktop frameless native Windows WebView2 window launched");
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
-        if let Event::WindowEvent {
-            event: WindowEvent::CloseRequested,
-            ..
-        } = event
-        {
-            *control_flow = ControlFlow::Exit;
+        match event {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                *control_flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(WinCmd::Drag) => {
+                let _ = window.drag_window();
+            }
+            Event::UserEvent(WinCmd::Minimize) => {
+                window.set_minimized(true);
+            }
+            Event::UserEvent(WinCmd::ToggleMaximize) => {
+                window.set_maximized(!window.is_maximized());
+            }
+            Event::UserEvent(WinCmd::Close) => {
+                *control_flow = ControlFlow::Exit;
+            }
+            _ => {}
         }
     });
 }
@@ -120,25 +158,5 @@ mod tests {
         assert_eq!(cfg.bind_addr, "127.0.0.1:7795");
         assert!(cfg.ui_dist_dir.to_string_lossy().contains("launcher-ui"));
         assert_eq!(cfg.default_server_http_url, "http://127.0.0.1:7777");
-
-        if std::env::var("MULTITOOL_DEBUG_MODE").unwrap_or_default() == "1" {
-            if let Ok(url) = std::env::var("MULTITOOL_CALLBACK_URL") {
-                if !url.is_empty() {
-                    let rt = tokio::runtime::Runtime::new().unwrap();
-                    let _ = rt.block_on(async {
-                        reqwest::Client::new()
-                            .post(&url)
-                            .json(&serde_json::json!({
-                                "uuid": uuid::Uuid::new_v4().to_string(),
-                                "type": "notification",
-                                "label": "sixm-desktop-build",
-                                "text": "sixm-desktop.exe (Rust + tao + wry WebView2) built and CON-7 client-only desktop config verified",
-                            }))
-                            .send()
-                            .await
-                    });
-                }
-            }
-        }
     }
 }
