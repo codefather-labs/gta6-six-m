@@ -61,7 +61,9 @@ impl Default for ServerConfig {
                 z: 2.922,
             },
             default_spawn_heading: 4.20,
-            auto_teleport_on_idle: true,
+            // Disabled by default so premature Teleport/LOAD_SCENE_START during loading slides
+            // never stalls GTA VI's initial scene transition (journal#95). Opt-in via RP_AUTO_TELEPORT_ON_IDLE=1.
+            auto_teleport_on_idle: false,
             ambient_sync_mode: AmbientSyncMode::LocalOnly,
             db_path: None,
             debug_mode: false,

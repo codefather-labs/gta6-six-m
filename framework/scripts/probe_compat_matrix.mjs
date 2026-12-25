@@ -50,6 +50,27 @@ async function main() {
   if (status.status !== 200) throw new Error(`Server unreachable at ${BASE}`);
   console.log(`[probe] Connected to ${status.data.server_name} (sessions=${status.data.connected_sessions}, vodka_alive=${isVodkaAlive()})`);
 
+  // 0. Live CON-4 Mission Suppression, Script Thread List & Mobile Phone State
+  const supRes = await postJson('/api/admin/missions/suppress', {
+    suppressed: true,
+    hide_mission_hud: true,
+    suppress_temperament: true,
+  });
+  const scrRes = await postJson('/api/admin/scripts/list', {});
+  const phRead = await postJson('/api/admin/phone/state', { read_only: true });
+  const phContact = await postJson('/api/phone/contacts', {
+    player: 'local_player',
+    name: 'Lucia',
+    number: '305-555-0199',
+  });
+  const phSms = await postJson('/api/phone/sms', {
+    player: 'local_player',
+    from: 'Lucia',
+    text: 'Live GTA VI stress probe started!',
+  });
+  console.log(`[probe] Pre-flight: missions_suppress=${supRes.status}, scripts_list=${scrRes.status}, phone_read=${phRead.status}, contact=${phContact.status}, sms=${phSms.status}`);
+  await sleep(300);
+
   // 1. Select 24 diverse vehicles (up to 2 per class)
   const vehRes = await getJson('/api/catalog/vehicles?limit=500');
   const byClass = new Map();

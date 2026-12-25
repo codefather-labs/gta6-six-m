@@ -789,8 +789,13 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
             }
         }
 
-        // Catch-All Unknown Game Event Discovery Tap (journal#37, rate-limited to every 10 ticks)
-        if st.tick_count == 1 || st.tick_count % 10 == 0 {
+        // Catch-All Unknown Game Event Discovery Tap (journal#37):
+        // NOTE: In RAGE 9 1.0.2.1, SCRIPT::_GET_NUMBER_OF_EVENTS (RVA 0x029CC170) dereferences
+        // TLS `scrThread::GetActiveThread()` (+0x54c), which is NULL on the top-level `script_tick`
+        // manager hook (`0x03DE2550`). Only invoke inside a real scrThread context or tests!
+        if (cfg!(test) || std::env::var("SIXM_ENABLE_SCRIPT_EVENT_TAP").as_deref() == Ok("1"))
+            && (st.tick_count == 1 || st.tick_count % 10 == 0)
+        {
             self.poll_unknown_game_events(&mut st, &mut ctx);
         }
 
@@ -1254,16 +1259,21 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
 
                 if coll_id >= 0 {
                     for &item in item_hashes {
+                        // Live-verified RAGE 9 ABI (journal#96): both _REMOVE_CONFLICTING_OUTFIT_COLLECTION_ITEMS
+                        // and _INSERT_OUTFIT_COLLECTION_ITEM take `(i32 coll_id, *const OutfitItemStruct)` in rdx!
+                        let mut item_struct = [0u64; 8];
+                        item_struct[0] = item as u64;
+
                         // Built-in conflict resolver prevents crash/clipping!
                         ctx.reset();
                         ctx.push_i32(coll_id);
-                        ctx.push_u32(item);
+                        ctx.push_ptr(item_struct.as_mut_ptr());
                         self.invoker
                             .invoke(NativeId::RemoveConflictingOutfitCollectionItems, ctx);
 
                         ctx.reset();
                         ctx.push_i32(coll_id);
-                        ctx.push_u32(item);
+                        ctx.push_ptr(item_struct.as_mut_ptr());
                         if self.invoker.invoke(NativeId::InsertOutfitCollectionItem, ctx)
                             && ctx.result_bool()
                         {

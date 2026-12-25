@@ -141,7 +141,7 @@ document.addEventListener('click', async e => {
   } else if (actionId === 'phone.add_contact') {
     await invokeAction('phone.add_contact', { name: 'Lucia', number: '305-555-0199' });
   } else if (actionId === 'hero.play') {
-    await invokeAction('hero.play', { dry_run: true });
+    await invokeAction('hero.play', { dry_run: false });
   } else {
     await invokeAction(actionId, {});
   }

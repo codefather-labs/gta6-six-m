@@ -449,19 +449,85 @@ impl LauncherRuntimeState {
                     .join("LeonidaRP/staging/mods");
                 match build_launch_plan(&install, variant, &staging_dir, &ws_url, "127.0.0.1:7780")
                 {
-                    Ok(plan) => (
-                        true,
-                        format!(
-                            "Launch plan ready (dry_run={dry_run}, runner={}, server={ws_url})",
-                            variant_str
-                        ),
-                        serde_json::json!({
-                            "dry_run": dry_run,
-                            "executable": plan.executable,
-                            "args": plan.args,
-                            "server_ws_url": ws_url,
-                        }),
-                    ),
+                    Ok(plan) => {
+                        if dry_run {
+                            (
+                                true,
+                                format!(
+                                    "Launch plan ready (dry_run=true, runner={}, server={ws_url})",
+                                    variant_str
+                                ),
+                                serde_json::json!({
+                                    "dry_run": true,
+                                    "executable": plan.executable,
+                                    "args": plan.args,
+                                    "server_ws_url": ws_url,
+                                }),
+                            )
+                        } else {
+                            // Live launch: stage ASI (best-effort if not locked) and click PLAY in open VODKA Launcher via UIA
+                            let dll_src = self
+                                .config
+                                .game_root
+                                .join("framework/target/release/sixm_adapter_vodka.dll");
+                            if dll_src.exists() {
+                                let _ = stage_asi_adapter(&dll_src, &staging_dir);
+                                let _ = std::fs::copy(
+                                    &dll_src,
+                                    self.config
+                                        .game_root
+                                        .join("VodkaLauncher/mods/sixm_adapter_vodka.asi"),
+                                );
+                            }
+                            let vodka_launcher_exe = self
+                                .config
+                                .game_root
+                                .join("VodkaLauncher/vodka-launcher.exe");
+                            let uia_script = format!(
+                                r#"Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+if (Get-Process vodka -ErrorAction SilentlyContinue) {{ Write-Output 'ALREADY_RUNNING'; exit 0 }}
+$p = Get-Process vodka-launcher -ErrorAction SilentlyContinue | Where-Object {{ $_.MainWindowHandle -ne 0 }} | Select-Object -First 1
+if (-not $p) {{
+    Start-Process -FilePath '{}' -WorkingDirectory '{}'
+    Write-Output 'OPENED_VODKA_LAUNCHER'
+    exit 0
+}}
+$win = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+$c = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'PLAY')
+$b = $win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $c)
+if ($b) {{
+    $b.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Write-Output ('INVOKED_PLAY_OK pid=' + $p.Id)
+}} else {{
+    Write-Output 'PLAY_BUTTON_NOT_FOUND'
+}}"#,
+                                vodka_launcher_exe.display(),
+                                self.config.game_root.join("VodkaLauncher").display()
+                            );
+                            let out = tokio::process::Command::new("powershell")
+                                .args(["-NoProfile", "-Command", &uia_script])
+                                .output()
+                                .await;
+                            match out {
+                                Ok(o) => {
+                                    let stdout = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                                    let ok_click = stdout.contains("INVOKED_PLAY_OK")
+                                        || stdout.contains("ALREADY_RUNNING")
+                                        || stdout.contains("OPENED_VODKA_LAUNCHER");
+                                    (
+                                        ok_click,
+                                        format!("6M Launcher -> VODKA: {stdout}"),
+                                        serde_json::json!({
+                                            "dry_run": false,
+                                            "vodka_uia_result": stdout,
+                                            "server_ws_url": ws_url,
+                                        }),
+                                    )
+                                }
+                                Err(e) => (false, format!("Failed to trigger VODKA UIA: {e}"), Value::Null),
+                            }
+                        }
+                    }
                     Err(e) => (false, format!("Launch plan error: {e}"), Value::Null),
                 }
             }

@@ -7,9 +7,10 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-/// Unarmed weapon hashes always allowed without explicit server grant.
+/// Unarmed / default holster weapon hashes always allowed without explicit server grant.
 const UNARMED_HASH_ZERO: u32 = 0;
 const UNARMED_HASH_RAGE: u32 = 0xA271_9263;
+const UNARMED_HASH_GTA6_DEFAULT: u32 = 0x5595_784F;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AntiCheatConfig {
@@ -759,6 +760,7 @@ fn process_signal(
             if config.strict_weapon_loadout
                 && snapshot.weapon_hash != UNARMED_HASH_ZERO
                 && snapshot.weapon_hash != UNARMED_HASH_RAGE
+                && snapshot.weapon_hash != UNARMED_HASH_GTA6_DEFAULT
                 && !st.ledger.allowed_weapons.contains(&snapshot.weapon_hash)
             {
                 let pts = if snapshot.motion.is_shooting { 100 } else { 50 };
@@ -840,8 +842,15 @@ fn process_signal(
                 }
             }
 
-            // Track death / respawn cleanly
+            // Track initial spawn, death, and respawn cleanly
             match event.kind {
+                GameEventKind::OnSpawn => {
+                    // Real GTA VI world spawn occurs 30-60s after OnConnect (post-title/loading),
+                    // transitioning ped HP from 0 -> 100..200 and position to world spawn coords.
+                    st.ledger.initial_spawn_grace_until_ms = received_at_ms + 6_000;
+                    st.last_health = None;
+                    st.last_pos = None;
+                }
                 GameEventKind::OnDie => {
                     st.ledger.last_death_at_ms = Some(received_at_ms);
                     st.ledger.pending_damages.clear();
@@ -967,7 +976,8 @@ fn check_movement_and_vitals(
     // 1. Unauthorized Heal Check (AC-HEAL-01)
     let heal_exempt = now_ms <= st.ledger.health_grant_until_ms
         || now_ms <= st.ledger.initial_spawn_grace_until_ms
-        || now_ms <= st.ledger.respawn_grace_until_ms;
+        || now_ms <= st.ledger.respawn_grace_until_ms
+        || st.last_health == Some(0);
     if !heal_exempt {
         if let Some(prev_hp) = st.last_health {
             let hp_gain = health.saturating_sub(prev_hp);
