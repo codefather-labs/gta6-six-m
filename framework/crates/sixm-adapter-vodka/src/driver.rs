@@ -793,6 +793,13 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                             ctx.reset();
                             ctx.push_handle(h);
                             ctx.push_u32(*weapon_hash);
+                            ctx.push_i32(0);
+                            self.invoker
+                                .invoke(NativeId::GiveWeaponCollectionToPed, &mut ctx);
+
+                            ctx.reset();
+                            ctx.push_handle(h);
+                            ctx.push_u32(*weapon_hash);
                             ctx.push_bool(true);
                             self.invoker.invoke(NativeId::SetCurrentPedWeapon, &mut ctx);
                             *prev_weapon = *weapon_hash;
@@ -807,35 +814,49 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                             self.invoker.invoke(NativeId::TaskJump, &mut ctx);
                         }
                         *was_jumping = motion.is_jumping;
-                        // P1.2: Apply synced remote apparel/outfit changes on version bump
+                        // P1.2: Apply synced remote apparel/outfit changes on version bump (verified pointer ABI, journal#96)
                         if let Some(app) = appearance {
                             if app.version > *applied_appearance_version
                                 && !app.apparel_hashes.is_empty()
                             {
                                 ctx.reset();
                                 ctx.push_handle(h);
+                                ctx.push_i32(0);
                                 let col_id = if self
                                     .invoker
                                     .invoke(NativeId::CopyPedOutfitToCollection, &mut ctx)
                                 {
                                     ctx.result_i32()
                                 } else {
-                                    0
+                                    -1
                                 };
-                                for &gh in &app.apparel_hashes {
+                                if col_id >= 0 {
+                                    for &gh in &app.apparel_hashes {
+                                        let mut item_struct = [0u64; 8];
+                                        item_struct[0] = gh as u64;
+                                        ctx.reset();
+                                        ctx.push_i32(col_id);
+                                        ctx.push_ptr(item_struct.as_mut_ptr());
+                                        self.invoker.invoke(
+                                            NativeId::RemoveConflictingOutfitCollectionItems,
+                                            &mut ctx,
+                                        );
+                                        ctx.reset();
+                                        ctx.push_i32(col_id);
+                                        ctx.push_ptr(item_struct.as_mut_ptr());
+                                        self.invoker
+                                            .invoke(NativeId::InsertOutfitCollectionItem, &mut ctx);
+                                    }
                                     ctx.reset();
                                     ctx.push_i32(col_id);
-                                    ctx.push_u32(gh);
-                                    self.invoker
-                                        .invoke(NativeId::InsertOutfitCollectionItem, &mut ctx);
+                                    ctx.push_u64(0);
+                                    ctx.push_handle(h);
+                                    ctx.push_i32(0);
+                                    self.invoker.invoke(
+                                        NativeId::ForceApplyOutfitFromCollectionToPed,
+                                        &mut ctx,
+                                    );
                                 }
-                                ctx.reset();
-                                ctx.push_handle(h);
-                                ctx.push_i32(col_id);
-                                self.invoker.invoke(
-                                    NativeId::ForceApplyOutfitFromCollectionToPed,
-                                    &mut ctx,
-                                );
                                 *applied_appearance_version = app.version;
                             }
                         }

@@ -184,6 +184,10 @@ impl<B: GameBackend> ClientRuntimeHandle<B> {
         self.cmd_tx.send(msg).map_err(|_| ClientError::Closed)
     }
 
+    pub fn clone_server_sender(&self) -> mpsc::UnboundedSender<ClientMessage> {
+        self.cmd_tx.clone()
+    }
+
     pub fn emit_game_event(&self, event: GameEvent) -> Result<(), ClientError> {
         let _ = self.nui_outbound_tx.send(NuiEnvelope::GameEvent {
             event: event.clone(),
@@ -547,10 +551,25 @@ fn apply_server_message<B: GameBackend>(
             ..
         } => {
             if ok {
-                {
+                let needs_auto_select = {
                     let mut st = state.write().unwrap();
                     st.account_id = account_id;
                     st.characters = characters.clone();
+                    st.active_character.is_none()
+                        && (backend.adapter_name() == "vodka-scarlett"
+                            || std::env::var("SIXM_AUTO_SELECT_CHARACTER").as_deref() == Ok("1"))
+                };
+                if needs_auto_select {
+                    if let Some(first_char) = characters.first() {
+                        let _ = cmd_tx.send(ClientMessage::SelectCharacter {
+                            character_id: first_char.id,
+                        });
+                    } else {
+                        let _ = cmd_tx.send(ClientMessage::CreateCharacter {
+                            first_name: "Jason".into(),
+                            last_name: "Duval".into(),
+                        });
+                    }
                 }
                 if let Some(acc_id) = account_id {
                     let _ = nui_tx.send(NuiEnvelope::CharacterList {

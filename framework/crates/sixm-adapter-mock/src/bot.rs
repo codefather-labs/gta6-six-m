@@ -14,6 +14,7 @@ pub struct BotSwarmConfig {
     pub angular_speed_rad_s: f32,
     pub prefix: String,
     pub emit_rp_chat: bool,
+    pub pvp_duel: bool,
 }
 
 impl Default for BotSwarmConfig {
@@ -30,6 +31,7 @@ impl Default for BotSwarmConfig {
             angular_speed_rad_s: 0.8,
             prefix: "Bot".into(),
             emit_rp_chat: true,
+            pvp_duel: false,
         }
     }
 }
@@ -98,6 +100,9 @@ pub fn parse_bot_cli_args<I: IntoIterator<Item = String>>(args: I) -> Result<Bot
             "--no-chat" => {
                 cfg.emit_rp_chat = false;
             }
+            "--pvp" => {
+                cfg.pvp_duel = true;
+            }
             other => return Err(format!("unknown argument: {other}")),
         }
     }
@@ -130,8 +135,12 @@ impl BotSwarm {
 
 /// Connects `cfg.count` simulated RP bots to `sixm-server`, auto-creates & selects characters,
 /// and walks them in smooth orbits around `cfg.center`.
+/// When `cfg.pvp_duel == true`, bots arm themselves with rifles and shoot ONLY each other (never other players).
 pub async fn spawn_bot_swarm(cfg: BotSwarmConfig) -> Result<BotSwarm, ClientError> {
-    let mut bots = Vec::with_capacity(cfg.count);
+    let mut staged = Vec::with_capacity(cfg.count);
+    let mut bot_char_ids: Vec<uuid::Uuid> = Vec::with_capacity(cfg.count);
+    let pvp_weapon: u32 = if cfg.pvp_duel { 0x5DD5_E66D } else { 0 };
+
     for idx in 0..cfg.count {
         let base_angle = (idx as f32 / cfg.count.max(1) as f32) * TAU;
         let initial_tf = orbit_transform(cfg.center, cfg.radius, base_angle, cfg.angular_speed_rad_s);
@@ -141,6 +150,7 @@ pub async fn spawn_bot_swarm(cfg: BotSwarmConfig) -> Result<BotSwarm, ClientErro
                 transform: initial_tf,
                 health: 100,
                 armor: 25,
+                weapon_hash: pvp_weapon,
                 ..Default::default()
             },
         ));
@@ -174,13 +184,25 @@ pub async fn spawn_bot_swarm(cfg: BotSwarmConfig) -> Result<BotSwarm, ClientErro
         }
         if let Some(cid) = char_id {
             let _ = handle.send_server(ClientMessage::SelectCharacter { character_id: cid });
+            bot_char_ids.push(cid);
         }
+        staged.push((idx, base_angle, backend, handle, char_id));
+    }
 
+    let mut bots = Vec::with_capacity(staged.len());
+    for (idx, base_angle, backend, handle, my_cid) in staged {
         let center = cfg.center;
         let radius = cfg.radius;
         let speed = cfg.angular_speed_rad_s;
         let emit_chat = cfg.emit_rp_chat;
+        let pvp_duel = cfg.pvp_duel;
         let bot_num = idx + 1;
+        let peer_targets: Vec<uuid::Uuid> = bot_char_ids
+            .iter()
+            .copied()
+            .filter(|cid| Some(*cid) != my_cid)
+            .collect();
+        let shoot_cmd_tx = handle.clone_server_sender();
 
         let driver_task = tokio::spawn(async move {
             let start = tokio::time::Instant::now();
@@ -191,13 +213,31 @@ pub async fn spawn_bot_swarm(cfg: BotSwarmConfig) -> Result<BotSwarm, ClientErro
                 let elapsed = start.elapsed().as_secs_f32();
                 let angle = base_angle + elapsed * speed;
                 let tf = orbit_transform(center, radius, angle, speed);
+                let shooting_now = pvp_duel && !peer_targets.is_empty() && (ticks % 30 < 6);
                 backend.set_local_player(LocalPlayerSample {
                     transform: tf,
                     health: 100,
                     armor: 25,
+                    weapon_hash: pvp_weapon,
+                    motion: sixm_protocol::PlayerMotionFlags {
+                        is_running: true,
+                        is_shooting: shooting_now,
+                        ..Default::default()
+                    },
                     ..Default::default()
                 });
                 ticks += 1;
+                // In --pvp mode, fire authoritative ReportCombatHit ONLY at fellow bots every 1.5s
+                if pvp_duel && !peer_targets.is_empty() && ticks % 30 == ((idx as u64 * 7) % 30) {
+                    let target = peer_targets[((ticks / 30) as usize + idx) % peer_targets.len()];
+                    let _ = shoot_cmd_tx.send(ClientMessage::ReportCombatHit {
+                        target_entity_id: target,
+                        weapon_hash: pvp_weapon,
+                        damage: 35,
+                        headshot: (ticks / 30) % 4 == 0,
+                        hit_pos: center,
+                    });
+                }
                 if emit_chat && ticks == 40 {
                     tracing::debug!(bot = bot_num, "bot orbiting near target");
                 }

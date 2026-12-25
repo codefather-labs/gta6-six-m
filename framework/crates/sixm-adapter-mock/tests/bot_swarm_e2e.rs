@@ -51,6 +51,7 @@ async fn three_orbiting_bots_sync_to_local_player_in_world_snapshot() {
         angular_speed_rad_s: 1.5,
         prefix: "LeonidaBot".into(),
         emit_rp_chat: false,
+        pvp_duel: false,
     })
     .await
     .unwrap();
