@@ -22,10 +22,28 @@ pub struct AntiCheatConfig {
     pub fly_climb_threshold_m: f32,
     pub strict_weapon_loadout: bool,
     pub max_events_per_sec: usize,
+    /// When true (`SIXM_ANTICHEAT_MODE=audit` / `log_only`), log violations and fire
+    /// `callback_url` alerts without physically banning or disconnecting sessions.
+    #[serde(default)]
+    pub log_only: bool,
+    /// Optional webhook/harness callback URL (`SIXM_ANTICHEAT_CALLBACK_URL`) notified on
+    /// anti-cheat threshold crossings (non-blocking background POST).
+    #[serde(default)]
+    pub callback_url: Option<String>,
 }
 
 impl Default for AntiCheatConfig {
     fn default() -> Self {
+        let log_only = std::env::var("SIXM_ANTICHEAT_MODE")
+            .map(|v| {
+                let s = v.trim().to_ascii_lowercase();
+                s == "audit" || s == "log_only" || s == "shadow"
+            })
+            .unwrap_or(false);
+        let callback_url = std::env::var("SIXM_ANTICHEAT_CALLBACK_URL")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
         Self {
             enabled: true,
             ban_threshold: 100,
@@ -35,6 +53,8 @@ impl Default for AntiCheatConfig {
             fly_climb_threshold_m: 12.0,
             strict_weapon_loadout: true,
             max_events_per_sec: 60,
+            log_only,
+            callback_url,
         }
     }
 }
@@ -366,6 +386,7 @@ struct SessionAntiCheatState {
     last_rate_strike_ms: i64,
     score: u32,
     banned: bool,
+    last_audit_alert_ms: i64,
     ledger: AuthorizedLedger,
 }
 
@@ -498,6 +519,60 @@ fn add_violation(
     });
 
     if st.score >= config.ban_threshold {
+        let user_label = st
+            .username
+            .clone()
+            .unwrap_or_else(|| session_id.to_string());
+        let mode_tag = if config.log_only { "AUDIT-LOG-ONLY" } else { "ENFORCE-BAN" };
+        let alert_text = format!(
+            "[anticheat:{mode_tag}] rule={rule_id} user={user_label} session={session_id} score={} evidence={evidence}",
+            st.score
+        );
+
+        if config.log_only {
+            tracing::warn!("{alert_text}");
+            // Throttle harness audit callbacks to at most once every 10s per session
+            if now_ms.saturating_sub(st.last_audit_alert_ms) >= 10_000 {
+                st.last_audit_alert_ms = now_ms;
+                if let Some(url) = config.callback_url.clone() {
+                    let text = alert_text.clone();
+                    tokio::spawn(async move {
+                        let client = reqwest::Client::new();
+                        let _ = client
+                            .post(&url)
+                            .json(&serde_json::json!({
+                                "uuid": Uuid::new_v4().to_string(),
+                                "type": "notification",
+                                "label": "sixm-anticheat-audit",
+                                "text": text,
+                            }))
+                            .send()
+                            .await;
+                    });
+                }
+            }
+            // Reset score so audit mode keeps logging future triggers cleanly without banning
+            st.score = 0;
+            return None;
+        }
+
+        if let Some(url) = config.callback_url.clone() {
+            let text = alert_text.clone();
+            tokio::spawn(async move {
+                let client = reqwest::Client::new();
+                let _ = client
+                    .post(&url)
+                    .json(&serde_json::json!({
+                        "uuid": Uuid::new_v4().to_string(),
+                        "type": "notification",
+                        "label": "sixm-anticheat-ban",
+                        "text": text,
+                    }))
+                    .send()
+                    .await;
+            });
+        }
+
         st.banned = true;
         let ban = bans.add_ban(BanRecord {
             ban_id: Uuid::new_v4(),

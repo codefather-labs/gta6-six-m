@@ -198,7 +198,7 @@ struct EngineState {
     cached_clock: WorldClockDto,
     cached_wanted_level: u8,
     cached_weapon_hash: u32,
-    cached_local_model_hash: u32,
+    cached_local_model_hash: u64,
     tick_count: u64,
     pending_teleport: Option<(Vec3, Option<f32>, bool)>,
     last_spawned_vehicle: Option<EntityHandle128>,
@@ -597,11 +597,11 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                 0
             };
 
-            // Binary-verified ENTITY::GET_ENTITY_MODEL (0x03C0A460): (EntityHandle128) -> u32
+            // Binary-verified ENTITY::GET_ENTITY_MODEL (0x03C0A460): (EntityHandle128) -> u64
             ctx.reset();
             ctx.push_handle(ped);
-            let local_model = if self.invoker.invoke(NativeId::GetEntityModel, &mut ctx) {
-                ctx.result_i32() as u32
+            let local_model: u64 = if self.invoker.invoke(NativeId::GetEntityModel, &mut ctx) {
+                ctx.returns[0]
             } else {
                 0
             };
@@ -619,8 +619,8 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
             if local_model != 0 {
                 if st.cached_local_model_hash != local_model {
                     crate::append_log_line(&format!(
-                        "[telemetry] local_player_model_hash=0x{:08x}",
-                        local_model
+                        "[telemetry] local_player_model_hash=0x{:016x} (lo32=0x{:08x})",
+                        local_model, local_model as u32
                     ));
                 }
                 st.cached_local_model_hash = local_model;
@@ -1051,17 +1051,17 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
             // ENTITY::GET_ENTITY_MODEL so remote bots and /api/admin/spawn-ped spawn reliably!
             if !model_ready && next_wait >= 5 && st.cached_local_model_hash != 0 {
                 ctx.reset();
-                ctx.push_u32(st.cached_local_model_hash);
+                ctx.push_u64(st.cached_local_model_hash);
                 let local_loaded =
                     self.invoker.invoke(NativeId::HasModelLoaded, &mut ctx) && ctx.result_bool();
                 if next_wait == 5 {
                     crate::append_log_line(&format!(
-                        "[remote_ped] FALLBACK_CHECK id={} req=0x{:08x} local=0x{:08x} local_loaded={}",
+                        "[remote_ped] FALLBACK_CHECK id={} req=0x{:08x} local=0x{:016x} local_loaded={}",
                         id, model_hash, st.cached_local_model_hash, local_loaded
                     ));
                 }
                 if local_loaded {
-                    effective_model_hash = st.cached_local_model_hash;
+                    effective_model_hash = st.cached_local_model_hash as u32;
                     model_ready = true;
                 }
             }
@@ -1145,7 +1145,7 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                 }
 
                 // Never release the local player's own resident model!
-                if effective_model_hash != st.cached_local_model_hash {
+                if effective_model_hash != (st.cached_local_model_hash as u32) {
                     ctx.reset();
                     ctx.push_u32(effective_model_hash);
                     self.invoker
