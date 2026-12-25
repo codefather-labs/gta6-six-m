@@ -132,6 +132,8 @@ pub enum RemotePedSlot {
         model_hash: u32,
         display_name: String,
         transform: EntityTransform,
+        weapon_hash: Option<u32>,
+        wait_ticks: u16,
     },
     Spawned {
         handle: EntityHandle128,
@@ -196,6 +198,7 @@ struct EngineState {
     cached_clock: WorldClockDto,
     cached_wanted_level: u8,
     cached_weapon_hash: u32,
+    cached_local_model_hash: u32,
     tick_count: u64,
     pending_teleport: Option<(Vec3, Option<f32>, bool)>,
     last_spawned_vehicle: Option<EntityHandle128>,
@@ -247,6 +250,7 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                 cached_clock: WorldClockDto::default(),
                 cached_wanted_level: 0,
                 cached_weapon_hash: 0,
+                cached_local_model_hash: 0,
                 tick_count: 0,
                 pending_teleport: None,
                 last_spawned_vehicle: None,
@@ -593,6 +597,15 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                 0
             };
 
+            // Binary-verified ENTITY::GET_ENTITY_MODEL (0x03C0A460): (EntityHandle128) -> u32
+            ctx.reset();
+            ctx.push_handle(ped);
+            let local_model = if self.invoker.invoke(NativeId::GetEntityModel, &mut ctx) {
+                ctx.result_i32() as u32
+            } else {
+                0
+            };
+
             let clk = WorldClockDto {
                 hours,
                 minutes,
@@ -603,6 +616,15 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
             st.cached_clock = clk;
             st.cached_wanted_level = wanted;
             st.cached_weapon_hash = wep_hash;
+            if local_model != 0 {
+                if st.cached_local_model_hash != local_model {
+                    crate::append_log_line(&format!(
+                        "[telemetry] local_player_model_hash=0x{:08x}",
+                        local_model
+                    ));
+                }
+                st.cached_local_model_hash = local_model;
+            }
             (clk, wanted, wep_hash)
         } else {
             let st = self.state.lock().unwrap();
@@ -770,6 +792,8 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                                 model_hash: DEFAULT_JASON_MODEL_HASH,
                                 display_name: display_name.clone(),
                                 transform: *transform,
+                                weapon_hash: None,
+                                wait_ticks: 0,
                             },
                         );
                     }
@@ -1001,20 +1025,54 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
             let Some(RemotePedSlot::PendingModelLoad {
                 model_hash,
                 transform,
+                weapon_hash: pending_weapon,
+                wait_ticks,
                 ..
             }) = st.remote_slots.get(&id).cloned()
             else {
                 continue;
             };
+            let next_wait = wait_ticks.saturating_add(1);
+            if let Some(RemotePedSlot::PendingModelLoad { wait_ticks: wt, .. }) =
+                st.remote_slots.get_mut(&id)
+            {
+                *wt = next_wait;
+            }
+
             ctx.reset();
             ctx.push_u32(model_hash);
-            if self.invoker.invoke(NativeId::HasModelLoaded, &mut ctx) && ctx.result_bool() {
+            let mut effective_model_hash = model_hash;
+            let mut model_ready =
+                self.invoker.invoke(NativeId::HasModelLoaded, &mut ctx) && ctx.result_bool();
+
+            // STREAMING::REQUEST_MODEL (0x04461060) requires an active scrThread and returns
+            // early on the top-level script_tick hook. If the requested model hasn't loaded after
+            // 5 ticks, fall back to the local player's already-resident model hash from
+            // ENTITY::GET_ENTITY_MODEL so remote bots and /api/admin/spawn-ped spawn reliably!
+            if !model_ready && next_wait >= 5 && st.cached_local_model_hash != 0 {
+                ctx.reset();
+                ctx.push_u32(st.cached_local_model_hash);
+                let local_loaded =
+                    self.invoker.invoke(NativeId::HasModelLoaded, &mut ctx) && ctx.result_bool();
+                if next_wait == 5 {
+                    crate::append_log_line(&format!(
+                        "[remote_ped] FALLBACK_CHECK id={} req=0x{:08x} local=0x{:08x} local_loaded={}",
+                        id, model_hash, st.cached_local_model_hash, local_loaded
+                    ));
+                }
+                if local_loaded {
+                    effective_model_hash = st.cached_local_model_hash;
+                    model_ready = true;
+                }
+            }
+
+            if model_ready {
                 // Binary-verified RAGE 9 1.0.2.1 PED::_CREATE_PED_WITH_FLAGS (0x04BC9040) 12-slot ABI:
                 // [+0x00]=u32 model_hash, [+0x08..+0x18]=ScrVec3 pos, [+0x18]=f32 heading,
                 // [+0x20]=bool isNet, [+0x28]=bool bScriptHostPed, [+0x30]=bool, [+0x38]=u64,
                 // [+0x40]=bool, [+0x48]=u64, [+0x50]=u64, [+0x58]=u32 flags -> ret[0]=handle
                 ctx.reset();
-                ctx.push_u32(model_hash);
+                ctx.push_u32(effective_model_hash);
                 ctx.push_vec3(transform.position);
                 ctx.push_f32(transform.heading);
                 ctx.push_bool(false);
@@ -1030,14 +1088,14 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                 let handle = if ok_invoke && raw_handle.is_valid() {
                     crate::append_log_line(&format!(
                         "[remote_ped] SPAWNED id={} model=0x{:08x} handle=0x{:016x}:{:016x} pos=({:.1},{:.1},{:.1})",
-                        id, model_hash, raw_handle.hi, raw_handle.lo,
+                        id, effective_model_hash, raw_handle.hi, raw_handle.lo,
                         transform.position.x, transform.position.y, transform.position.z
                     ));
                     raw_handle
                 } else {
                     crate::append_log_line(&format!(
                         "[remote_ped] FALLBACK_SYNTHETIC id={} model=0x{:08x} ok_invoke={} raw_lo=0x{:x}",
-                        id, model_hash, ok_invoke, raw_handle.lo
+                        id, effective_model_hash, ok_invoke, raw_handle.lo
                     ));
                     st.next_synthetic_handle += 1;
                     EntityHandle128 {
@@ -1066,17 +1124,40 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
 
                 self.apply_entity_transform(&mut ctx, handle, transform);
 
-                ctx.reset();
-                ctx.push_u32(model_hash);
-                self.invoker
-                    .invoke(NativeId::SetModelAsNoLongerNeeded, &mut ctx);
+                let mut equipped_wep = 0u32;
+                if let Some(wh) = pending_weapon {
+                    if wh != 0 && wh != 0x5595_784F {
+                        ctx.reset();
+                        ctx.push_handle(handle);
+                        ctx.push_u32(wh);
+                        ctx.push_i32(0);
+                        self.invoker
+                            .invoke(NativeId::GiveWeaponCollectionToPed, &mut ctx);
+
+                        ctx.reset();
+                        ctx.push_handle(handle);
+                        ctx.push_u32(wh);
+                        ctx.push_bool(true);
+                        self.invoker
+                            .invoke(NativeId::SetCurrentPedWeapon, &mut ctx);
+                        equipped_wep = wh;
+                    }
+                }
+
+                // Never release the local player's own resident model!
+                if effective_model_hash != st.cached_local_model_hash {
+                    ctx.reset();
+                    ctx.push_u32(effective_model_hash);
+                    self.invoker
+                        .invoke(NativeId::SetModelAsNoLongerNeeded, &mut ctx);
+                }
 
                 st.remote_slots.insert(
                     id,
                     RemotePedSlot::Spawned {
                         handle,
-                        model_hash,
-                        weapon_hash: 0,
+                        model_hash: effective_model_hash,
+                        weapon_hash: equipped_wep,
                         was_jumping: false,
                         applied_appearance_version: 0,
                     },
@@ -1453,6 +1534,8 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                             vehicle_id: None,
                             seat_index: None,
                         },
+                        weapon_hash: *weapon_hash,
+                        wait_ticks: 0,
                     },
                 );
             }
