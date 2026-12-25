@@ -318,11 +318,18 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                         .invoker
                         .invoke(NativeId::GetNameOfScriptWithThisId, &mut ctx)
                     {
-                        let name_ptr = ctx.result_ptr::<c_char>();
-                        if !name_ptr.is_null() {
-                            let name = unsafe { CStr::from_ptr(name_ptr) }
-                                .to_string_lossy()
-                                .into_owned();
+                        let raw_val = ctx.result_u64();
+                        if raw_val != 0 {
+                            // In RAGE 9 1.0.2.1 (`0x0445E410`), _GET_HASH_OF_THREAD returns a 32-bit
+                            // script hash (upper 32 bits == 0). Mock tests may return a 64-bit CStr ptr.
+                            let name = if raw_val <= u32::MAX as u64 {
+                                format!("0x{:08x}", raw_val as u32)
+                            } else {
+                                let name_ptr = raw_val as usize as *const c_char;
+                                unsafe { CStr::from_ptr(name_ptr) }
+                                    .to_string_lossy()
+                                    .into_owned()
+                            };
                             st.observed_scripts.push(name.clone());
                             if is_campaign_script_name(&name) {
                                 ctx.reset();
@@ -1291,6 +1298,110 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                         "rejected_mods": rejected,
                     }),
                 ));
+            }
+            AdminAction::SetMissionsSuppressed {
+                suppressed,
+                hide_mission_hud,
+                suppress_temperament,
+            } => {
+                // Binary-verified CON-4 Mission & Story Suppression (journal#69)
+                ctx.reset();
+                ctx.push_bool(*suppressed);
+                self.invoker.invoke(NativeId::SetMissionFlag, ctx);
+
+                ctx.reset();
+                ctx.push_bool(*suppressed);
+                self.invoker.invoke(NativeId::SetNoLoadingScreen, ctx);
+
+                if *hide_mission_hud {
+                    ctx.reset();
+                    ctx.push_bool(!*suppressed);
+                    self.invoker.invoke(NativeId::SetMissionHudListVisible, ctx);
+
+                    ctx.reset();
+                    ctx.push_bool(!*suppressed);
+                    self.invoker
+                        .invoke(NativeId::SetMissionHudNotificationVisible, ctx);
+
+                    if *suppressed {
+                        ctx.reset();
+                        self.invoker.invoke(NativeId::ReleaseMissionHud, ctx);
+                    }
+                }
+
+                if *suppress_temperament {
+                    ctx.reset();
+                    ctx.push_bool(*suppressed);
+                    self.invoker
+                        .invoke(NativeId::SetStoryCharacterTemperamentSuppressed, ctx);
+                }
+            }
+            AdminAction::ListScriptThreads => {
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                let mut threads = Vec::new();
+                ctx.reset();
+                if self.invoker.invoke(NativeId::ScriptThreadIteratorReset, ctx) {
+                    for _ in 0..256 {
+                        ctx.reset();
+                        if !self
+                            .invoker
+                            .invoke(NativeId::ScriptThreadIteratorGetNextThreadId, ctx)
+                        {
+                            break;
+                        }
+                        let tid = ctx.result_i32();
+                        if tid == 0 {
+                            break;
+                        }
+                        ctx.reset();
+                        ctx.push_i32(tid);
+                        let mut hash_hex = String::from("0x00000000");
+                        if self.invoker.invoke(NativeId::GetNameOfScriptWithThisId, ctx) {
+                            let raw_val = ctx.result_u64();
+                            if raw_val <= u32::MAX as u64 {
+                                hash_hex = format!("0x{:08x}", raw_val as u32);
+                            } else if raw_val != 0 {
+                                let ptr = raw_val as usize as *const c_char;
+                                hash_hex = unsafe { CStr::from_ptr(ptr) }
+                                    .to_string_lossy()
+                                    .into_owned();
+                            }
+                        }
+                        threads.push(serde_json::json!({
+                            "thread_id": tid,
+                            "script_hash": hash_hex,
+                        }));
+                    }
+                }
+                st.tracker.push_event(GameEvent::custom(
+                    "script_threads",
+                    ts,
+                    serde_json::json!({
+                        "count": threads.len(),
+                        "threads": threads,
+                    }),
+                ));
+            }
+            AdminAction::TerminateScriptThread {
+                thread_id,
+                graceful,
+            } => {
+                ctx.reset();
+                ctx.push_i32(*thread_id);
+                if *graceful {
+                    self.invoker.invoke(NativeId::RequestThreadExit, ctx);
+                } else {
+                    self.invoker.invoke(NativeId::TerminateThread, ctx);
+                }
+            }
+            AdminAction::SetBlipTypeEnabled { blip_type, enabled } => {
+                ctx.reset();
+                ctx.push_i32(*blip_type);
+                ctx.push_bool(*enabled);
+                self.invoker.invoke(NativeId::SetBlipTypeEnabled, ctx);
             }
         }
         crate::append_log_line(&format!(

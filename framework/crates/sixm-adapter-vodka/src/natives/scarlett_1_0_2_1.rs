@@ -86,6 +86,16 @@ pub enum NativeId {
     // Cash & Character State (journal#63, journal#64)
     GetPedMoney,
     SetPedMoney,
+    // Mission & Story Suppression (CON-4, journal#69)
+    SetMissionFlag,
+    RequestThreadExit,
+    SetNoLoadingScreen,
+    SetMissionHudListVisible,
+    SetMissionHudNotificationVisible,
+    ReleaseMissionHud,
+    SetObjectiveBlipActive,
+    SetBlipTypeEnabled,
+    SetStoryCharacterTemperamentSuppressed,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -183,6 +193,16 @@ pub const SCARLETT_1_0_2_1_NATIVES: &[NativeEntry] = &[
     // Cash & Character State (journal#63, journal#64)
     NativeEntry { id: NativeId::GetPedMoney, name: "PED::GET_PED_MONEY", hash: 0x45784518C096EBA4, rva: 0x04BC_D440 },
     NativeEntry { id: NativeId::SetPedMoney, name: "PED::SET_PED_MONEY", hash: 0x797B3E4A563769F1, rva: 0x04BD_A140 },
+    // Mission & Story Suppression (CON-4, journal#69)
+    NativeEntry { id: NativeId::SetMissionFlag, name: "MISC::SET_MISSION_FLAG", hash: 0x37A6A63FE57FA549, rva: 0x03E9_0DF0 },
+    NativeEntry { id: NativeId::RequestThreadExit, name: "SCRIPT::_REQUEST_THREAD_EXIT", hash: 0xA8529B93821B9BCE, rva: 0x0446_1290 },
+    NativeEntry { id: NativeId::SetNoLoadingScreen, name: "SCRIPT::SET_NO_LOADING_SCREEN", hash: 0x55FC706AA347CEA9, rva: 0x0446_0930 },
+    NativeEntry { id: NativeId::SetMissionHudListVisible, name: "HUD::_SET_MISSION_HUD_LIST_VISIBLE", hash: 0x17C0A88F751A05B8, rva: 0x044C_DB00 },
+    NativeEntry { id: NativeId::SetMissionHudNotificationVisible, name: "HUD::_SET_MISSION_HUD_NOTIFICATION_VISIBLE", hash: 0x63DCA37ACEEB4F2E, rva: 0x044C_DBA0 },
+    NativeEntry { id: NativeId::ReleaseMissionHud, name: "HUD::_RELEASE_MISSION_HUD", hash: 0x450048896ACC781D, rva: 0x044C_C2B0 },
+    NativeEntry { id: NativeId::SetObjectiveBlipActive, name: "MAP::_SET_OBJECTIVE_BLIP_ACTIVE", hash: 0x08D576189DCC9F68, rva: 0x044C_3790 },
+    NativeEntry { id: NativeId::SetBlipTypeEnabled, name: "MAP::_SET_BLIP_TYPE_ENABLED", hash: 0xF2E464A4CC623307, rva: 0x044C_2B70 },
+    NativeEntry { id: NativeId::SetStoryCharacterTemperamentSuppressed, name: "PLAYER::_SET_STORY_CHARACTER_TEMPERAMENT_SUPPRESSED", hash: 0x7EC277E8679C958F, rva: 0x0450_8D00 },
 ];
 
 pub fn lookup_native_rva(id: NativeId) -> Option<u32> {

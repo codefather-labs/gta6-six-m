@@ -490,7 +490,7 @@ async fn compat_spawn_weapon_apparel_and_unknown_event_tap_with_callbacks() {
     use sixm_adapter_vodka::natives::scarlett_1_0_2_1::SCARLETT_1_0_2_1_NATIVES;
     use sixm_protocol::{AdminAction, Vec3};
 
-    assert_eq!(SCARLETT_1_0_2_1_NATIVES.len(), 79);
+    assert_eq!(SCARLETT_1_0_2_1_NATIVES.len(), 88);
 
     let called = std::sync::Arc::new(std::sync::Mutex::new(Vec::<NativeId>::new()));
     let called_clone = called.clone();
@@ -570,6 +570,20 @@ async fn compat_spawn_weapon_apparel_and_unknown_event_tap_with_callbacks() {
             item_hashes: vec![0x024729fc],
             probe_id: Some("apparel-1".into()),
         }),
+        GameTickCommand::AdminAction(AdminAction::SetMissionsSuppressed {
+            suppressed: true,
+            hide_mission_hud: true,
+            suppress_temperament: true,
+        }),
+        GameTickCommand::AdminAction(AdminAction::ListScriptThreads),
+        GameTickCommand::AdminAction(AdminAction::TerminateScriptThread {
+            thread_id: 123,
+            graceful: true,
+        }),
+        GameTickCommand::AdminAction(AdminAction::SetBlipTypeEnabled {
+            blip_type: 1,
+            enabled: false,
+        }),
     ];
 
     // Tick 1: executes all 4 actions + polls unknown events once
@@ -597,6 +611,14 @@ async fn compat_spawn_weapon_apparel_and_unknown_event_tap_with_callbacks() {
         NativeId::ReleaseOutfitCollection,
         NativeId::GetNumberOfEvents,
         NativeId::GetEventData,
+        NativeId::SetMissionFlag,
+        NativeId::SetNoLoadingScreen,
+        NativeId::SetMissionHudListVisible,
+        NativeId::SetMissionHudNotificationVisible,
+        NativeId::ReleaseMissionHud,
+        NativeId::SetStoryCharacterTemperamentSuppressed,
+        NativeId::RequestThreadExit,
+        NativeId::SetBlipTypeEnabled,
     ] {
         assert!(list.contains(&expected), "expected native {:?} to be called", expected);
     }

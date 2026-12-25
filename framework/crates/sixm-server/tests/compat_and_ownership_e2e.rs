@@ -221,6 +221,33 @@ async fn server_catalog_validation_and_ownership_e2e_with_callbacks() {
     assert_eq!(assets["properties"].as_array().unwrap().len(), 1);
     assert_eq!(assets["vehicles"].as_array().unwrap().len(), 1);
 
+    // 6. Mission & Story Suppression endpoints
+    let missions: serde_json::Value = http
+        .get(format!("{base}/api/catalog/missions"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(missions["summary"]["total_missions_and_tasks"], 137);
+
+    let sup = http
+        .post(format!("{base}/api/admin/missions/suppress"))
+        .json(&serde_json::json!({ "suppressed": true, "hide_mission_hud": true, "suppress_temperament": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sup.status(), reqwest::StatusCode::OK);
+
+    let scripts = http
+        .post(format!("{base}/api/admin/scripts/list"))
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(scripts.status(), reqwest::StatusCode::OK);
+
     maybe_emit_debug_callback(
         "sixm-compat-server",
         "SixM Compatibility & Catalog HTTP API verified: /api/catalog/{vehicles,weapons,apparel,businesses,properties}, HTTP 400 crash-safe guard on invalid mods, live WS dispatch for SpawnVehicle & GiveWeaponWithMods",

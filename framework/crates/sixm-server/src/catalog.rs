@@ -53,6 +53,7 @@ pub struct CatalogRegistry {
     weapon_compat: RwLock<Value>,
     apparel_compat: RwLock<Value>,
     properties_businesses: RwLock<Value>,
+    missions_scripts: RwLock<Value>,
     ownership: RwLock<HashMap<String, PlayerOwnedAssets>>,
 }
 
@@ -63,12 +64,14 @@ impl CatalogRegistry {
         let weapon_compat = read_json_or_empty(&dir.join("weapon_compatibility.json"));
         let apparel_compat = read_json_or_empty(&dir.join("apparel_compatibility.json"));
         let properties_businesses = read_json_or_empty(&dir.join("properties_and_businesses.json"));
+        let missions_scripts = read_json_or_empty(&dir.join("missions_and_scripts.json"));
         Self {
             catalog_dir: dir,
             vehicle_compat: RwLock::new(vehicle_compat),
             weapon_compat: RwLock::new(weapon_compat),
             apparel_compat: RwLock::new(apparel_compat),
             properties_businesses: RwLock::new(properties_businesses),
+            missions_scripts: RwLock::new(missions_scripts),
             ownership: RwLock::new(HashMap::new()),
         }
     }
@@ -440,6 +443,10 @@ impl CatalogRegistry {
             "garages": guard.get("garages").cloned().unwrap_or(Value::Array(vec![])),
             "gang_operations_and_banks": guard.get("gang_operations_and_banks").cloned().unwrap_or(Value::Array(vec![])),
         })
+    }
+
+    pub fn list_missions(&self) -> Value {
+        self.missions_scripts.read().unwrap().clone()
     }
 
     pub fn assign_business(&self, player_key: &str, business_id: &str, now_ms: i64) -> Result<OwnedAssetRecord, String> {

@@ -73,6 +73,24 @@
         "female_fr1": 2403,
         "universal": 0
       }
+    },
+    "missions_and_scripts": {
+      "file": "missions_and_scripts.json",
+      "count": 137,
+      "by_kind": {
+        "optional (recorded in a save)": 95,
+        "side mission for Andy (Cellerica), not yet played (id weak)": 3,
+        "side mission for Dodos Rising, not yet played (id likely)": 4,
+        "side mission for Dr. Merle (No Flushers), not yet played (id likely)": 1,
+        "side mission for Kenton (treasure hunting), not yet played (id likely)": 2,
+        "side mission for Kirk, not yet played (id likely)": 2,
+        "side mission for Kyle, not yet played (id likely)": 3,
+        "side mission for Papa Audacity, not yet played (id likely)": 3,
+        "side mission for Randy, not yet played (id likely)": 2,
+        "side mission for Tyrone, not yet played (id likely)": 1,
+        "side mission for Yago, not yet played (id likely)": 1,
+        "story": 20
+      }
     }
   },
   "natives_database_total": 6831

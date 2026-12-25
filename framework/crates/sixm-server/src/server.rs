@@ -1654,6 +1654,12 @@ async fn handle_catalog_properties<S: StoragePort + 'static>(
     Json(state.catalog.list_properties())
 }
 
+async fn handle_catalog_missions<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+) -> Json<serde_json::Value> {
+    Json(state.catalog.list_missions())
+}
+
 async fn handle_player_assets<S: StoragePort + 'static>(
     State(state): State<Arc<RpServerState<S>>>,
     Query(q): Query<PlayerAssetsQuery>,
@@ -1940,6 +1946,99 @@ async fn handle_admin_probe_record<S: StoragePort + 'static>(
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct AdminSuppressMissionsRequest {
+    #[serde(default)]
+    session_id: Option<Uuid>,
+    #[serde(default = "default_true_flag")]
+    suppressed: bool,
+    #[serde(default = "default_true_flag")]
+    hide_mission_hud: bool,
+    #[serde(default = "default_true_flag")]
+    suppress_temperament: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct AdminScriptsListRequest {
+    #[serde(default)]
+    session_id: Option<Uuid>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AdminTerminateScriptRequest {
+    #[serde(default)]
+    session_id: Option<Uuid>,
+    thread_id: i32,
+    #[serde(default = "default_true_flag")]
+    graceful: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct AdminBlipTypeRequest {
+    #[serde(default)]
+    session_id: Option<Uuid>,
+    blip_type: i32,
+    enabled: bool,
+}
+
+async fn handle_admin_missions_suppress<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminSuppressMissionsRequest>,
+) -> (StatusCode, Json<AdminCommandResponse>) {
+    dispatch_admin_to_session(
+        &state,
+        req.session_id,
+        sixm_protocol::AdminAction::SetMissionsSuppressed {
+            suppressed: req.suppressed,
+            hide_mission_hud: req.hide_mission_hud,
+            suppress_temperament: req.suppress_temperament,
+        },
+        "missions_suppress",
+    )
+}
+
+async fn handle_admin_scripts_list<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminScriptsListRequest>,
+) -> (StatusCode, Json<AdminCommandResponse>) {
+    dispatch_admin_to_session(
+        &state,
+        req.session_id,
+        sixm_protocol::AdminAction::ListScriptThreads,
+        "scripts_list",
+    )
+}
+
+async fn handle_admin_scripts_terminate<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminTerminateScriptRequest>,
+) -> (StatusCode, Json<AdminCommandResponse>) {
+    dispatch_admin_to_session(
+        &state,
+        req.session_id,
+        sixm_protocol::AdminAction::TerminateScriptThread {
+            thread_id: req.thread_id,
+            graceful: req.graceful,
+        },
+        "scripts_terminate",
+    )
+}
+
+async fn handle_admin_blips_type<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminBlipTypeRequest>,
+) -> (StatusCode, Json<AdminCommandResponse>) {
+    dispatch_admin_to_session(
+        &state,
+        req.session_id,
+        sixm_protocol::AdminAction::SetBlipTypeEnabled {
+            blip_type: req.blip_type,
+            enabled: req.enabled,
+        },
+        "blips_type",
+    )
+}
+
 async fn handle_ws_upgrade<S: StoragePort + 'static>(
     ws: WebSocketUpgrade,
     State(state): State<Arc<RpServerState<S>>>,
@@ -2040,6 +2139,7 @@ pub fn build_router<S: StoragePort + 'static>(state: Arc<RpServerState<S>>) -> R
         .route("/api/catalog/apparel", get(handle_catalog_apparel::<S>))
         .route("/api/catalog/businesses", get(handle_catalog_businesses::<S>))
         .route("/api/catalog/properties", get(handle_catalog_properties::<S>))
+        .route("/api/catalog/missions", get(handle_catalog_missions::<S>))
         .route("/api/sessions", get(handle_sessions::<S>))
         .route("/api/admin/catalog", get(handle_admin_catalog))
         .route("/api/admin/teleport", post(handle_admin_teleport::<S>))
@@ -2059,6 +2159,10 @@ pub fn build_router<S: StoragePort + 'static>(state: Arc<RpServerState<S>>) -> R
         .route("/api/admin/assign-property", post(handle_admin_assign_property::<S>))
         .route("/api/admin/assign-vehicle", post(handle_admin_assign_vehicle::<S>))
         .route("/api/admin/probe/record", post(handle_admin_probe_record::<S>))
+        .route("/api/admin/missions/suppress", post(handle_admin_missions_suppress::<S>))
+        .route("/api/admin/scripts/list", post(handle_admin_scripts_list::<S>))
+        .route("/api/admin/scripts/terminate", post(handle_admin_scripts_terminate::<S>))
+        .route("/api/admin/blips/type", post(handle_admin_blips_type::<S>))
         .route("/ws", get(handle_ws_upgrade::<S>))
         .with_state(state.clone());
 

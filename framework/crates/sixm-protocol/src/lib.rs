@@ -608,6 +608,28 @@ pub enum AdminAction {
         #[serde(default)]
         probe_id: Option<String>,
     },
+    /// Suppress single-player story missions, mission HUD, loading screens, and temperament triggers.
+    SetMissionsSuppressed {
+        #[serde(default = "default_true")]
+        suppressed: bool,
+        #[serde(default = "default_true")]
+        hide_mission_hud: bool,
+        #[serde(default = "default_true")]
+        suppress_temperament: bool,
+    },
+    /// Enumerate all active script threads `(thread_id, script_hash)` and emit `script_threads` event.
+    ListScriptThreads,
+    /// Terminate a running script thread (`graceful=true` calls `_REQUEST_THREAD_EXIT`, else `TERMINATE_THREAD`).
+    TerminateScriptThread {
+        thread_id: i32,
+        #[serde(default = "default_true")]
+        graceful: bool,
+    },
+    /// Enable or disable an entire map blip category via `MAP::_SET_BLIP_TYPE_ENABLED`.
+    SetBlipTypeEnabled {
+        blip_type: i32,
+        enabled: bool,
+    },
 }
 
 fn default_ammo() -> i32 {
