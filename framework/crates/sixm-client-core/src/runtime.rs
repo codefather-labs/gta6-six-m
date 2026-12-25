@@ -3,8 +3,10 @@ use crate::interpolation::interpolate_transform;
 use crate::ipc::{spawn_nui_ipc, NuiIpcHub, RunningNuiIpc};
 use futures_util::{SinkExt, StreamExt};
 use sixm_protocol::{
-    CharacterDto, ClientMessage, EntityTransform, GameEvent, GameEventKind, InventoryDto,
-    NuiEnvelope, RemoteEntityState, ServerMessage, PROTOCOL_VERSION,
+    canonical_admin_action_payload, canonical_teleport_payload, hex_decode_32, AdminAction,
+    CharacterDto, ClientMessage, CommandAuthProof, CommandVerifyError, EntityTransform, GameEvent,
+    GameEventKind, InventoryDto, NuiEnvelope, RemoteEntityState, ServerMessage, SessionKeyRing,
+    Vec3, CMD_KIND_ADMIN_ACTION, CMD_KIND_TELEPORT, PROTOCOL_VERSION,
 };
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
@@ -43,6 +45,95 @@ pub struct ClientSnapshotState {
     pub active_character: Option<CharacterDto>,
     pub inventory: Option<InventoryDto>,
     pub remote_entities: HashMap<Uuid, RemoteEntityState>,
+}
+
+/// CON-8 Client-side Cryptographic Command Gate.
+/// Enforces server-signed HMAC-SHA256 `CommandAuthProof`, monotonic `seq` anti-replay,
+/// short TTL, and dynamic `KeyRotate` epoch transitions before dispatching privileged commands.
+#[derive(Debug, Default)]
+pub struct SessionCommandVerifier {
+    key_ring: Option<SessionKeyRing>,
+    pub rejected_count: u64,
+}
+
+impl SessionCommandVerifier {
+    pub fn install_welcome(
+        &mut self,
+        session_id: Option<Uuid>,
+        session_key_hex: Option<&str>,
+        key_epoch: u32,
+    ) {
+        if let (Some(sid), Some(hex)) = (session_id, session_key_hex) {
+            if let Some(ring) = SessionKeyRing::from_hex(sid, hex, key_epoch.max(1)) {
+                self.key_ring = Some(ring);
+            }
+        }
+    }
+
+    pub fn rotate(&mut self, key_epoch: u32, new_key_hex: &str, now_ms: i64) -> bool {
+        if let (Some(ring), Some(key)) = (self.key_ring.as_mut(), hex_decode_32(new_key_hex)) {
+            ring.install_rotated_key(key_epoch, key, now_ms);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn current_epoch(&self) -> Option<u32> {
+        self.key_ring.as_ref().map(|r| r.current_epoch)
+    }
+
+    pub fn verify_teleport(
+        &mut self,
+        target_entity_id: Option<Uuid>,
+        position: Vec3,
+        heading: Option<f32>,
+        wait_for_idle: bool,
+        auth: Option<&CommandAuthProof>,
+        now_ms: i64,
+    ) -> Result<(), CommandVerifyError> {
+        let Some(ring) = self.key_ring.as_mut() else {
+            return Ok(());
+        };
+        let Some(proof) = auth else {
+            self.rejected_count += 1;
+            return Err(CommandVerifyError::MissingProof);
+        };
+        let payload = canonical_teleport_payload(position, heading, wait_for_idle);
+        let res = ring.verify_payload(proof, CMD_KIND_TELEPORT, target_entity_id, &payload, now_ms);
+        if res.is_err() {
+            self.rejected_count += 1;
+        }
+        res
+    }
+
+    pub fn verify_admin_action(
+        &mut self,
+        target_entity_id: Option<Uuid>,
+        action: &AdminAction,
+        auth: Option<&CommandAuthProof>,
+        now_ms: i64,
+    ) -> Result<(), CommandVerifyError> {
+        let Some(ring) = self.key_ring.as_mut() else {
+            return Ok(());
+        };
+        let Some(proof) = auth else {
+            self.rejected_count += 1;
+            return Err(CommandVerifyError::MissingProof);
+        };
+        let payload = canonical_admin_action_payload(action);
+        let res = ring.verify_payload(
+            proof,
+            CMD_KIND_ADMIN_ACTION,
+            target_entity_id,
+            &payload,
+            now_ms,
+        );
+        if res.is_err() {
+            self.rejected_count += 1;
+        }
+        res
+    }
 }
 
 pub struct ClientRuntimeHandle<B: GameBackend> {
@@ -174,6 +265,7 @@ pub async fn start_client_runtime<B: GameBackend>(
 
     let net_task = tokio::spawn(async move {
         let mut prev_transforms: HashMap<Uuid, EntityTransform> = HashMap::new();
+        let mut verifier = SessionCommandVerifier::default();
         loop {
             tokio::select! {
                 Some(out_msg) = cmd_rx.recv() => {
@@ -209,7 +301,9 @@ pub async fn start_client_runtime<B: GameBackend>(
                                     &net_backend,
                                     &net_state,
                                     &net_nui_tx,
+                                    &net_cmd_tx,
                                     &mut prev_transforms,
+                                    &mut verifier,
                                 );
                             }
                         }
@@ -255,12 +349,28 @@ fn apply_server_message<B: GameBackend>(
     backend: &Arc<B>,
     state: &Arc<RwLock<ClientSnapshotState>>,
     nui_tx: &broadcast::Sender<NuiEnvelope>,
+    cmd_tx: &mpsc::UnboundedSender<ClientMessage>,
     prev_transforms: &mut HashMap<Uuid, EntityTransform>,
+    verifier: &mut SessionCommandVerifier,
 ) {
     match msg {
-        ServerMessage::Welcome { server_name, .. } => {
+        ServerMessage::Welcome {
+            server_name,
+            session_id,
+            session_key_hex,
+            key_epoch,
+            ..
+        } => {
+            verifier.install_welcome(session_id, session_key_hex.as_deref(), key_epoch);
             backend.show_native_notification(&format!("Connected to {server_name}"));
             push_hud_state(backend, state, nui_tx);
+        }
+        ServerMessage::KeyRotate {
+            key_epoch,
+            new_key_hex,
+            ..
+        } => {
+            let _ = verifier.rotate(key_epoch, &new_key_hex, now_unix_ms());
         }
         ServerMessage::AuthResult {
             ok,
@@ -364,15 +474,55 @@ fn apply_server_message<B: GameBackend>(
             let _ = nui_tx.send(NuiEnvelope::GameEvent { event });
         }
         ServerMessage::Teleport {
+            target_entity_id,
             position,
             heading,
             wait_for_idle,
-            ..
+            auth,
         } => {
-            backend.teleport_local(position, heading, wait_for_idle);
+            let now = now_unix_ms();
+            match verifier.verify_teleport(
+                target_entity_id,
+                position,
+                heading,
+                wait_for_idle,
+                auth.as_ref(),
+                now,
+            ) {
+                Ok(()) => backend.teleport_local(position, heading, wait_for_idle),
+                Err(err) => {
+                    let _ = cmd_tx.send(ClientMessage::GameEvent(GameEvent::custom(
+                        "client_security_alert",
+                        now,
+                        serde_json::json!({
+                            "command": "teleport",
+                            "reason": err.to_string(),
+                            "rejected_count": verifier.rejected_count,
+                        }),
+                    )));
+                }
+            }
         }
-        ServerMessage::AdminCommand { action, .. } => {
-            backend.execute_admin_action(action);
+        ServerMessage::AdminCommand {
+            target_entity_id,
+            action,
+            auth,
+        } => {
+            let now = now_unix_ms();
+            match verifier.verify_admin_action(target_entity_id, &action, auth.as_ref(), now) {
+                Ok(()) => backend.execute_admin_action(action),
+                Err(err) => {
+                    let _ = cmd_tx.send(ClientMessage::GameEvent(GameEvent::custom(
+                        "client_security_alert",
+                        now,
+                        serde_json::json!({
+                            "command": "admin_action",
+                            "reason": err.to_string(),
+                            "rejected_count": verifier.rejected_count,
+                        }),
+                    )));
+                }
+            }
         }
         ServerMessage::Error { message, .. } => {
             backend.show_native_notification(&format!("Server Error: {message}"));

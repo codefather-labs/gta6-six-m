@@ -254,6 +254,7 @@ impl GameBackend for MockGameBackend {
             ped_handle_hex: "0x0000000000000000:0000000000000001".into(),
             tick: 1,
             timestamp_ms: now_unix_ms(),
+            ..Default::default()
         })
     }
 

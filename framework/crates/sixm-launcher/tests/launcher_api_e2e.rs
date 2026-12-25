@@ -86,13 +86,30 @@ async fn launcher_api_executes_all_buttons_and_enforces_con7_proxy_block() {
         assert!(res.ok, "action {action_id} failed: {}", res.message);
     }
 
-    // 4. CON-7 Security Check: client proxy MUST block /api/admin/* with 403 Forbidden
-    let blocked = http
-        .get(format!("{base}/api/launcher/proxy/api/admin/catalog"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(blocked.status(), reqwest::StatusCode::FORBIDDEN);
+    // 4. CON-7 Security Check: client proxy MUST block /api/admin/* and path-traversal bypasses with 403 Forbidden
+    for restricted in [
+        "api/admin/catalog",
+        "api/catalog/../admin/catalog",
+        "api/phone/%2e%2e/admin/catalog",
+        "debug/status",
+    ] {
+        let blocked = http
+            .get(format!("{base}/api/launcher/proxy/{restricted}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            blocked.status(),
+            reqwest::StatusCode::FORBIDDEN,
+            "expected 403 Forbidden for restricted proxy path {restricted}"
+        );
+    }
+
+    maybe_emit_debug_callback(
+        "sixm-audit-hardening",
+        "CON-8 Audit Hardening verified: CON-7 proxy blocked /api/admin/* & path-traversal bypasses (403 Forbidden)",
+    )
+    .await;
 
     maybe_emit_debug_callback(
         "sixm-launcher-api",

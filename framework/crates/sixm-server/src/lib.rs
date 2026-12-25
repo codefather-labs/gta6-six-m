@@ -1,9 +1,15 @@
+pub mod anticheat;
 pub mod catalog;
 pub mod config;
 pub mod debug_router;
 pub mod events;
 pub mod server;
 
+pub use anticheat::{
+    anticheat_rule_catalog, is_reserved_client_game_event, is_reserved_client_resource_event,
+    spawn_anticheat_worker, AntiCheatConfig, AntiCheatRuleSpec, AntiCheatSignal, AssetKind,
+    AuthorizedGrant, BanRecord, BanRegistry, BanVerdict, ViolationAuditLog, ViolationRecord,
+};
 pub use catalog::{CatalogRegistry, OwnedAssetRecord, OwnedVehicleRecord, PlayerOwnedAssets, ProbeRecordRequest};
 pub use config::ServerConfig;
 pub use debug_router::{DebugGate, DebugStatus};
@@ -38,6 +44,7 @@ mod tests {
             server::ConnectedSession {
                 session_id: sid,
                 account_id: None,
+                username: None,
                 character_id: None,
                 display_name: None,
                 transform: EntityTransform::default(),
@@ -45,6 +52,8 @@ mod tests {
                 armor: 0,
                 auto_spawn_teleported: false,
                 telemetry: None,
+                key_ring: sixm_protocol::SessionKeyRing::new_random(sid),
+                kick_tx: Arc::new(std::sync::Mutex::new(None)),
                 tx,
             },
         );
@@ -76,6 +85,7 @@ mod tests {
                 server::ConnectedSession {
                     session_id: sid,
                     account_id: None,
+                    username: None,
                     character_id: None,
                     display_name: None,
                     transform: EntityTransform::default(),
@@ -83,6 +93,8 @@ mod tests {
                     armor: 0,
                     auto_spawn_teleported: false,
                     telemetry: None,
+                    key_ring: sixm_protocol::SessionKeyRing::new_random(sid),
+                    kick_tx: Arc::new(std::sync::Mutex::new(None)),
                     tx,
                 },
             );

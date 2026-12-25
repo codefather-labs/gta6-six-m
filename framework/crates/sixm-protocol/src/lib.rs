@@ -1,3 +1,12 @@
+pub mod security;
+
+pub use security::{
+    canonical_admin_action_payload, canonical_teleport_payload, constant_time_eq,
+    generate_ephemeral_session_key, hex_decode_32, hex_encode, hmac_sha256, sha256,
+    CommandAuthProof, CommandVerifyError, SessionKeyRing, CLOCK_SKEW_TOLERANCE_MS,
+    CMD_KIND_ADMIN_ACTION, CMD_KIND_TELEPORT, DEFAULT_COMMAND_TTL_MS, KEY_ROTATION_GRACE_MS,
+};
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
@@ -346,6 +355,13 @@ pub struct PlayerTelemetrySnapshot {
     pub tick: u64,
     #[serde(default)]
     pub timestamp_ms: i64,
+    /// CON-8 anti-cheat telemetry fields (backwards-compatible via serde(default)).
+    #[serde(default)]
+    pub is_invincible: bool,
+    #[serde(default)]
+    pub reported_cash: Option<i64>,
+    #[serde(default)]
+    pub vehicle_model_hash: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -660,6 +676,19 @@ pub enum ServerMessage {
         tick_rate_hz: u16,
         #[serde(default)]
         ambient_sync_mode: AmbientSyncMode,
+        /// CON-8: Assigned session id + ephemeral HMAC-SHA256 signing key & epoch.
+        #[serde(default)]
+        session_id: Option<Uuid>,
+        #[serde(default)]
+        session_key_hex: Option<String>,
+        #[serde(default)]
+        key_epoch: u32,
+    },
+    /// CON-8: Dynamic per-session key rotation notification.
+    KeyRotate {
+        key_epoch: u32,
+        new_key_hex: String,
+        issued_at_ms: i64,
     },
     AuthResult {
         ok: bool,
@@ -691,11 +720,15 @@ pub enum ServerMessage {
         heading: Option<f32>,
         #[serde(default)]
         wait_for_idle: bool,
+        #[serde(default)]
+        auth: Option<CommandAuthProof>,
     },
     AdminCommand {
         #[serde(default)]
         target_entity_id: Option<Uuid>,
         action: AdminAction,
+        #[serde(default)]
+        auth: Option<CommandAuthProof>,
     },
     Error {
         code: String,

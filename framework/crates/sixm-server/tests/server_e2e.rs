@@ -256,6 +256,7 @@ async fn server_event_bus_dispatches_authoritative_lifecycle_and_custom_callback
     cfg.tick_rate_hz = 20;
     cfg.debug_mode = false;
     cfg.step_debug = false;
+    cfg.require_admin_auth = false;
 
     let state = RpServerState::new(cfg, domain);
 
@@ -422,6 +423,7 @@ async fn server_read_only_game_data_api_serves_world_player_entities_and_filtere
     cfg.tick_rate_hz = 20;
     cfg.debug_mode = false;
     cfg.step_debug = false;
+    cfg.require_admin_auth = false;
 
     let state = RpServerState::new(cfg, domain);
     let running = spawn_server(state.clone()).await.unwrap();
@@ -441,6 +443,15 @@ async fn server_read_only_game_data_api_serves_world_player_entities_and_filtere
     let _ = recv_matching(&mut ws, |m| matches!(m, ServerMessage::Welcome { .. })).await;
 
     // Stream live PlayerTelemetrySnapshot + OnShoot callback
+    let http = reqwest::Client::new();
+    // Authorize weapon 0x1B06D571 via server admin API before telemetry reports shooting it (CON-8)
+    let _ = http
+        .post(format!("{base_http}/api/admin/weapon"))
+        .json(&serde_json::json!({ "weapon_hash": 0x1B06D571u32, "equip_now": true }))
+        .send()
+        .await;
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+
     send_json(
         &mut ws,
         &ClientMessage::UpdateTelemetry(sixm_protocol::PlayerTelemetrySnapshot {
@@ -473,6 +484,7 @@ async fn server_read_only_game_data_api_serves_world_player_entities_and_filtere
             ped_handle_hex: "0x000200036b2da6d3:0f75da0b4d70cbb6".into(),
             tick: 4200,
             timestamp_ms: 1798155000000,
+            ..Default::default()
         }),
     )
     .await;
@@ -488,7 +500,6 @@ async fn server_read_only_game_data_api_serves_world_player_entities_and_filtere
     .await;
 
     tokio::time::sleep(std::time::Duration::from_millis(80)).await;
-    let http = reqwest::Client::new();
 
     // 1. GET /api/world
     let world: serde_json::Value = http
@@ -582,6 +593,7 @@ async fn server_admin_control_api_dispatches_all_state_mutations_and_catalog() {
     cfg.tick_rate_hz = 20;
     cfg.debug_mode = false;
     cfg.step_debug = false;
+    cfg.require_admin_auth = false;
 
     let state = RpServerState::new(cfg, domain);
     let running = spawn_server(state.clone()).await.unwrap();

@@ -1,3 +1,8 @@
+use crate::anticheat::{
+    anticheat_rule_catalog, is_reserved_client_game_event, is_reserved_client_resource_event,
+    spawn_anticheat_worker, AntiCheatConfig, AntiCheatSignal, AuthorizedGrant, BanRecord,
+    BanRegistry, BanVerdict, ViolationAuditLog,
+};
 use crate::catalog::{parse_hex_u32, CatalogRegistry, OwnedVehicleRecord, PhoneContact, PhoneSms, ProbeRecordRequest};
 use crate::config::ServerConfig;
 use crate::debug_router::{debug_routes, DebugGate};
@@ -19,19 +24,21 @@ use rp_domain::{
     parse_chat_input, CurrencyKind, ParsedChatInput, RpDomainService, SqliteStorage, StoragePort,
 };
 use sixm_protocol::{
-    decode_frame, encode_frame, negotiate_version, ChatChannel, ChatMessage, ClientMessage,
-    DisconnectEventData, EntityTransform, FrameCodec, GameEvent, GameEventKind, RemoteEntityState,
-    ServerMessage, WorldSnapshot, PROTOCOL_VERSION,
+    canonical_admin_action_payload, canonical_teleport_payload, decode_frame, encode_frame,
+    negotiate_version, ChatChannel, ChatMessage, ClientMessage, DisconnectEventData,
+    EntityTransform, FrameCodec, GameEvent, GameEventKind, RemoteEntityState, ServerMessage,
+    SessionKeyRing, WorldSnapshot, CMD_KIND_ADMIN_ACTION, CMD_KIND_TELEPORT,
+    DEFAULT_COMMAND_TTL_MS, PROTOCOL_VERSION,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
-    Arc, RwLock,
+    Arc, Mutex, RwLock,
 };
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 use uuid::Uuid;
@@ -40,6 +47,7 @@ use uuid::Uuid;
 pub struct ConnectedSession {
     pub session_id: Uuid,
     pub account_id: Option<Uuid>,
+    pub username: Option<String>,
     pub character_id: Option<Uuid>,
     pub display_name: Option<String>,
     pub transform: EntityTransform,
@@ -47,6 +55,8 @@ pub struct ConnectedSession {
     pub armor: u16,
     pub auto_spawn_teleported: bool,
     pub telemetry: Option<sixm_protocol::PlayerTelemetrySnapshot>,
+    pub key_ring: SessionKeyRing,
+    pub kick_tx: Arc<Mutex<Option<oneshot::Sender<String>>>>,
     pub tx: mpsc::UnboundedSender<ServerMessage>,
 }
 
@@ -55,6 +65,11 @@ pub struct RpServerState<S: StoragePort = SqliteStorage> {
     pub domain: Arc<RpDomainService<S>>,
     pub events: Arc<EventBus>,
     pub catalog: Arc<CatalogRegistry>,
+    pub bans: Arc<BanRegistry>,
+    pub anticheat_audit: Arc<ViolationAuditLog>,
+    pub anticheat_config: AntiCheatConfig,
+    pub anticheat_tx: mpsc::UnboundedSender<AntiCheatSignal>,
+    anticheat_rx: Mutex<Option<mpsc::UnboundedReceiver<AntiCheatSignal>>>,
     pub sessions: RwLock<HashMap<Uuid, ConnectedSession>>,
     pub tick_counter: AtomicU64,
     pub debug_gate: Arc<DebugGate>,
@@ -81,17 +96,79 @@ impl<S: StoragePort + 'static> RpServerState<S> {
             config.debug_token.clone(),
             config.callback_url.clone(),
         ));
+        let (ac_tx, ac_rx) = mpsc::unbounded_channel();
         Arc::new(Self {
             config,
             domain,
             events: Arc::new(EventBus::new()),
             catalog: Arc::new(CatalogRegistry::load_default()),
+            bans: Arc::new(BanRegistry::new()),
+            anticheat_audit: Arc::new(ViolationAuditLog::new()),
+            anticheat_config: AntiCheatConfig::default(),
+            anticheat_tx: ac_tx,
+            anticheat_rx: Mutex::new(Some(ac_rx)),
             sessions: RwLock::new(HashMap::new()),
             tick_counter: AtomicU64::new(0),
             debug_gate,
             tick_cb_sent: AtomicBool::new(false),
             sync_cb_sent: AtomicBool::new(false),
         })
+    }
+
+    /// Non-blocking enqueue into the background `AntiCheatWorker` (never blocks 20Hz tick/WS hot path).
+    pub fn emit_anticheat(&self, sig: AntiCheatSignal) {
+        let _ = self.anticheat_tx.send(sig);
+    }
+
+    /// Deadlock-free async ban enforcement invoked by `AntiCheatWorker` when a session crosses `ban_threshold`.
+    pub fn enforce_ban(&self, verdict: BanVerdict) {
+        let sid = verdict.session_id;
+        let removed = self.sessions.write().unwrap().remove(&sid);
+        if let Some(sess) = removed {
+            let msg = format!("BANNED: {} ({})", verdict.ban.reason, verdict.ban.rule_id);
+            let _ = sess.tx.send(ServerMessage::Error {
+                code: "BANNED".into(),
+                message: msg.clone(),
+            });
+            if let Ok(mut k) = sess.kick_tx.lock() {
+                if let Some(ktx) = k.take() {
+                    let _ = ktx.send(msg);
+                }
+            }
+            if let Some(cid) = sess.character_id {
+                self.domain.remove_from_spatial(cid);
+            }
+        }
+        let ctx = EventContext {
+            session_id: sid,
+            account_id: verdict.ban.account_id,
+            character_id: None,
+        };
+        let ev = GameEvent::custom(
+            "anticheat_ban",
+            verdict.ban.banned_at_ms,
+            serde_json::to_value(&verdict.ban).unwrap_or_default(),
+        );
+        let stamped = self.events.dispatch(&ctx, ev);
+        self.broadcast_game_event(stamped);
+        warn!(%sid, rule = %verdict.ban.rule_id, score = verdict.ban.score, "CON-8 anti-cheat auto-ban enforced");
+    }
+
+    /// Force-rotate ephemeral HMAC-SHA256 signing keys on all connected sessions (CON-8).
+    pub fn rotate_all_session_keys(&self) -> usize {
+        let now_ms = Utc::now().timestamp_millis();
+        let mut sessions = self.sessions.write().unwrap();
+        let mut count = 0usize;
+        for sess in sessions.values_mut() {
+            let (new_epoch, new_key_hex) = sess.key_ring.rotate_random(now_ms);
+            let _ = sess.tx.send(ServerMessage::KeyRotate {
+                key_epoch: new_epoch,
+                new_key_hex,
+                issued_at_ms: now_ms,
+            });
+            count += 1;
+        }
+        count
     }
 
     pub fn status_snapshot(&self) -> ServerStatusResponse {
@@ -210,11 +287,26 @@ impl<S: StoragePort + 'static> RpServerState<S> {
             } => match negotiate_version(protocol_version, PROTOCOL_VERSION) {
                 Ok(v) => {
                     info!(%session_id, %adapter_name, %build_tag, "client hello accepted");
+                    let (key_hex, key_epoch) = {
+                        let sessions = self.sessions.read().unwrap();
+                        sessions
+                            .get(&session_id)
+                            .map(|s| (s.key_ring.current_key_hex(), s.key_ring.current_epoch))
+                            .unwrap_or_else(|| (String::new(), 1))
+                    };
+                    let now_ms = Utc::now().timestamp_millis();
+                    self.emit_anticheat(AntiCheatSignal::SessionConnected {
+                        session_id,
+                        connected_at_ms: now_ms,
+                    });
                     let _ = tx.send(ServerMessage::Welcome {
                         protocol_version: v,
                         server_name: self.config.server_name.clone(),
                         tick_rate_hz: self.config.tick_rate_hz,
                         ambient_sync_mode: self.config.ambient_sync_mode,
+                        session_id: Some(session_id),
+                        session_key_hex: (!key_hex.is_empty()).then_some(key_hex),
+                        key_epoch,
                     });
                     let ctx = self.event_context_for(session_id);
                     let connect_ev = GameEvent::new(
@@ -264,8 +356,36 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                     });
                     return;
                 }
+                let now_ms = Utc::now().timestamp_millis();
+                if let Some(ban) = self.bans.find_active_ban(None, Some(&username), now_ms) {
+                    let _ = tx.send(ServerMessage::AuthResult {
+                        ok: false,
+                        account_id: None,
+                        characters: vec![],
+                        error: Some(format!("BANNED: {} ({})", ban.reason, ban.rule_id)),
+                    });
+                    if let Some(s) = self.sessions.read().unwrap().get(&session_id) {
+                        if let Ok(mut k) = s.kick_tx.lock() {
+                            if let Some(ktx) = k.take() {
+                                let _ = ktx.send(ban.reason);
+                            }
+                        }
+                    }
+                    return;
+                }
                 match self.domain.authenticate_or_register(&username) {
                     Ok(acc) => {
+                        if let Some(ban) =
+                            self.bans.find_active_ban(Some(acc.id), Some(&username), now_ms)
+                        {
+                            let _ = tx.send(ServerMessage::AuthResult {
+                                ok: false,
+                                account_id: None,
+                                characters: vec![],
+                                error: Some(format!("BANNED: {} ({})", ban.reason, ban.rule_id)),
+                            });
+                            return;
+                        }
                         let chars = self
                             .domain
                             .list_characters(acc.id)
@@ -275,7 +395,13 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                             .collect();
                         if let Some(s) = self.sessions.write().unwrap().get_mut(&session_id) {
                             s.account_id = Some(acc.id);
+                            s.username = Some(username.clone());
                         }
+                        self.emit_anticheat(AntiCheatSignal::SessionAuthenticated {
+                            session_id,
+                            account_id: acc.id,
+                            username,
+                        });
                         let _ = tx.send(ServerMessage::AuthResult {
                             ok: true,
                             account_id: Some(acc.id),
@@ -368,6 +494,16 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                             s.health = c.health;
                             s.armor = c.armor;
                         }
+                        self.emit_anticheat(AntiCheatSignal::SessionCharacterSelected {
+                            session_id,
+                            character_id: c.id,
+                            position: c.transform.position,
+                            health: c.health,
+                            armor: c.armor,
+                            cash: c.cash,
+                            bank: c.bank,
+                            received_at_ms: Utc::now().timestamp_millis(),
+                        });
                         let _ = tx.send(ServerMessage::CharacterSelected {
                             character: c.to_dto(),
                             inventory: inv.to_dto(),
@@ -392,6 +528,34 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                 health,
                 armor,
             } => {
+                // CON-8 AUD-H1: Reject non-finite (NaN/Inf) coordinates or velocity before mutating state
+                let finite = transform.position.x.is_finite()
+                    && transform.position.y.is_finite()
+                    && transform.position.z.is_finite()
+                    && transform.velocity.x.is_finite()
+                    && transform.velocity.y.is_finite()
+                    && transform.velocity.z.is_finite()
+                    && transform.heading.is_finite();
+                if !finite {
+                    self.emit_anticheat(AntiCheatSignal::MalformedInput {
+                        session_id,
+                        rule_id: "AC-MALFORMED-01",
+                        evidence: "Non-finite transform coordinates/velocity".into(),
+                        received_at_ms: Utc::now().timestamp_millis(),
+                    });
+                    let _ = tx.send(ServerMessage::Error {
+                        code: "MALFORMED_TRANSFORM".into(),
+                        message: "CON-8: non-finite transform values rejected".into(),
+                    });
+                    return;
+                }
+                self.emit_anticheat(AntiCheatSignal::TransformSample {
+                    session_id,
+                    transform,
+                    health,
+                    armor,
+                    received_at_ms: Utc::now().timestamp_millis(),
+                });
                 let cid = {
                     let mut sessions = self.sessions.write().unwrap();
                     if let Some(s) = sessions.get_mut(&session_id) {
@@ -410,6 +574,32 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                 }
             }
             ClientMessage::UpdateTelemetry(snap) => {
+                let finite = snap.position.x.is_finite()
+                    && snap.position.y.is_finite()
+                    && snap.position.z.is_finite()
+                    && snap.velocity.x.is_finite()
+                    && snap.velocity.y.is_finite()
+                    && snap.velocity.z.is_finite()
+                    && snap.heading.is_finite()
+                    && snap.speed_mps.is_finite();
+                if !finite {
+                    self.emit_anticheat(AntiCheatSignal::MalformedInput {
+                        session_id,
+                        rule_id: "AC-MALFORMED-01",
+                        evidence: "Non-finite telemetry values".into(),
+                        received_at_ms: Utc::now().timestamp_millis(),
+                    });
+                    let _ = tx.send(ServerMessage::Error {
+                        code: "MALFORMED_TELEMETRY".into(),
+                        message: "CON-8: non-finite telemetry values rejected".into(),
+                    });
+                    return;
+                }
+                self.emit_anticheat(AntiCheatSignal::TelemetrySample {
+                    session_id,
+                    snapshot: snap.clone(),
+                    received_at_ms: Utc::now().timestamp_millis(),
+                });
                 let updated = {
                     let mut sessions = self.sessions.write().unwrap();
                     if let Some(s) = sessions.get_mut(&session_id) {
@@ -571,32 +761,12 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                             });
                         }
                     }
-                    Ok(ParsedChatInput::SetJob {
-                        target_name,
-                        job_id,
-                        grade,
-                    }) => {
-                        if let Some((target_sid, target_cid)) =
-                            self.find_online_character_by_name(&target_name)
-                        {
-                            match self.domain.set_job(target_cid, &job_id, grade) {
-                                Ok(updated) => {
-                                    let inv = self.domain.get_inventory(target_cid).unwrap();
-                                    if let Some(ts) = self.sessions.read().unwrap().get(&target_sid) {
-                                        let _ = ts.tx.send(ServerMessage::CharacterUpdated {
-                                            character: updated.to_dto(),
-                                            inventory: inv.to_dto(),
-                                        });
-                                    }
-                                }
-                                Err(e) => {
-                                    let _ = tx.send(ServerMessage::Error {
-                                        code: "SETJOB_FAILED".into(),
-                                        message: e.to_string(),
-                                    });
-                                }
-                            }
-                        }
+                    Ok(ParsedChatInput::SetJob { .. }) => {
+                        // CON-7 / AUD-C2: Never allow unprivileged player chat to mutate jobs.
+                        let _ = tx.send(ServerMessage::Error {
+                            code: "FORBIDDEN".into(),
+                            message: "CON-7: /setjob requires server-side admin authorization".into(),
+                        });
                     }
                     Err(e) => {
                         let _ = tx.send(ServerMessage::Error {
@@ -611,6 +781,20 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                 event,
                 payload,
             } => {
+                let now_ms = Utc::now().timestamp_millis();
+                if is_reserved_client_resource_event(&resource, &event) {
+                    self.emit_anticheat(AntiCheatSignal::ResourceEventSample {
+                        session_id,
+                        resource,
+                        event,
+                        received_at_ms: now_ms,
+                    });
+                    let _ = tx.send(ServerMessage::Error {
+                        code: "FORBIDDEN".into(),
+                        message: "CON-8: restricted ResourceEvent namespace rejected".into(),
+                    });
+                    return;
+                }
                 // Echo/dispatch to online sessions (FiveM TriggerServerEvent -> client broadcast)
                 let sessions = self.sessions.read().unwrap();
                 for s in sessions.values() {
@@ -622,6 +806,25 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                 }
             }
             ClientMessage::GameEvent(ev) => {
+                let now_ms = Utc::now().timestamp_millis();
+                if is_reserved_client_game_event(&ev) {
+                    self.emit_anticheat(AntiCheatSignal::MalformedInput {
+                        session_id,
+                        rule_id: "AC-SPOOF-01",
+                        evidence: format!("Client spoofed reserved GameEvent '{}'", ev.event_name()),
+                        received_at_ms: now_ms,
+                    });
+                    let _ = tx.send(ServerMessage::Error {
+                        code: "FORBIDDEN".into(),
+                        message: "CON-8: reserved server GameEvent rejected".into(),
+                    });
+                    return;
+                }
+                self.emit_anticheat(AntiCheatSignal::GameEventSample {
+                    session_id,
+                    event: ev.clone(),
+                    received_at_ms: now_ms,
+                });
                 let ctx = self.event_context_for(session_id);
                 let stamped = self.events.dispatch(&ctx, ev);
                 let is_idle = stamped.kind == GameEventKind::OnIdle;
@@ -659,11 +862,29 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                                     true,
                                 );
                             }
+                            let tp_payload = canonical_teleport_payload(pos, Some(hdg), true);
+                            let proof = sess.key_ring.sign_payload(
+                                CMD_KIND_TELEPORT,
+                                sess.character_id,
+                                &tp_payload,
+                                now_ms,
+                                DEFAULT_COMMAND_TTL_MS,
+                            );
+                            self.emit_anticheat(AntiCheatSignal::AuthorizedGrant {
+                                session_id,
+                                grant: AuthorizedGrant::Teleport {
+                                    target: pos,
+                                    tolerance_m: 20.0,
+                                    grace_ms: 5_000,
+                                },
+                                issued_at_ms: now_ms,
+                            });
                             let _ = sess.tx.send(ServerMessage::Teleport {
                                 target_entity_id: sess.character_id,
                                 position: pos,
                                 heading: Some(hdg),
                                 wait_for_idle: true,
+                                auth: Some(proof),
                             });
                             info!(
                                 %session_id,
@@ -855,11 +1076,30 @@ async fn handle_admin_teleport<S: StoragePort + 'static>(
             );
         }
         let target_eid = sess.character_id;
+        let now_ms = Utc::now().timestamp_millis();
+        let tp_payload = canonical_teleport_payload(pos, req.heading, req.wait_for_idle);
+        let proof = sess.key_ring.sign_payload(
+            CMD_KIND_TELEPORT,
+            target_eid,
+            &tp_payload,
+            now_ms,
+            DEFAULT_COMMAND_TTL_MS,
+        );
+        state.emit_anticheat(AntiCheatSignal::AuthorizedGrant {
+            session_id: sid,
+            grant: AuthorizedGrant::Teleport {
+                target: pos,
+                tolerance_m: if req.wait_for_idle { 20.0 } else { 12.0 },
+                grace_ms: 5_000,
+            },
+            issued_at_ms: now_ms,
+        });
         let _ = sess.tx.send(ServerMessage::Teleport {
             target_entity_id: target_eid,
             position: pos,
             heading: req.heading,
             wait_for_idle: req.wait_for_idle,
+            auth: Some(proof),
         });
         info!(
             %sid,
@@ -1042,9 +1282,9 @@ fn dispatch_admin_to_session<S: StoragePort + 'static>(
     action: sixm_protocol::AdminAction,
     label: &str,
 ) -> (StatusCode, Json<AdminCommandResponse>) {
-    let sessions = state.sessions.read().unwrap();
-    let target = if let Some(sid) = requested_sid {
-        sessions.get(&sid)
+    let mut sessions = state.sessions.write().unwrap();
+    let target_sid = if let Some(sid) = requested_sid {
+        sessions.contains_key(&sid).then_some(sid)
     } else {
         sessions
             .values()
@@ -1055,8 +1295,9 @@ fn dispatch_admin_to_session<S: StoragePort + 'static>(
                     .unwrap_or(false)
             })
             .or_else(|| sessions.values().next())
+            .map(|s| s.session_id)
     };
-    let Some(sess) = target else {
+    let Some(sid) = target_sid else {
         return (
             StatusCode::NOT_FOUND,
             Json(AdminCommandResponse {
@@ -1067,12 +1308,79 @@ fn dispatch_admin_to_session<S: StoragePort + 'static>(
             }),
         );
     };
-    let sid = sess.session_id;
+    let Some(sess) = sessions.get_mut(&sid) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(AdminCommandResponse {
+                ok: false,
+                target_session_id: None,
+                action: label.into(),
+                message: "no matching connected session found".into(),
+            }),
+        );
+    };
+    let now_ms = Utc::now().timestamp_millis();
+    let target_eid = sess.character_id;
+    let payload_bytes = canonical_admin_action_payload(&action);
+    let proof = sess.key_ring.sign_payload(
+        CMD_KIND_ADMIN_ACTION,
+        target_eid,
+        &payload_bytes,
+        now_ms,
+        DEFAULT_COMMAND_TTL_MS,
+    );
+
+    // Record server-authorized grant in background AntiCheatWorker's AuthorizedLedger (CON-8)
+    let maybe_grant = match &action {
+        sixm_protocol::AdminAction::SetHealth { health } => Some(AuthorizedGrant::SetHealth {
+            health: *health,
+            armor: None,
+            grace_ms: 3_000,
+        }),
+        sixm_protocol::AdminAction::ApplyDamage {
+            health_damage,
+            armor_damage,
+        } => Some(AuthorizedGrant::ApplyDamage {
+            health_damage: *health_damage,
+            armor_damage: *armor_damage,
+            deadline_ms: now_ms + 2_000,
+        }),
+        sixm_protocol::AdminAction::SetInvincible { invincible } => {
+            Some(AuthorizedGrant::SetInvincible {
+                invincible: *invincible,
+                revoke_grace_ms: 1_500,
+            })
+        }
+        sixm_protocol::AdminAction::SetCurrentWeapon { weapon_hash, .. }
+        | sixm_protocol::AdminAction::GiveWeaponWithMods { weapon_hash, .. } => {
+            Some(AuthorizedGrant::GrantWeapon {
+                weapon_hash: *weapon_hash,
+            })
+        }
+        sixm_protocol::AdminAction::SetVelocity { .. } | sixm_protocol::AdminAction::TaskJump => {
+            Some(AuthorizedGrant::VelocityImpulse { grace_ms: 3_000 })
+        }
+        sixm_protocol::AdminAction::SpawnVehicle { model_hash, .. } => {
+            Some(AuthorizedGrant::SpawnVehicle {
+                model_hash: *model_hash,
+            })
+        }
+        _ => None,
+    };
+    if let Some(grant) = maybe_grant {
+        state.emit_anticheat(AntiCheatSignal::AuthorizedGrant {
+            session_id: sid,
+            grant,
+            issued_at_ms: now_ms,
+        });
+    }
+
     let _ = sess.tx.send(ServerMessage::AdminCommand {
-        target_entity_id: sess.character_id,
+        target_entity_id: target_eid,
         action,
+        auth: Some(proof),
     });
-    info!(%sid, action = label, "admin command dispatched");
+    info!(%sid, action = label, "signed admin command dispatched");
     (
         StatusCode::OK,
         Json(AdminCommandResponse {
@@ -2161,7 +2469,7 @@ async fn handle_phone_sms_send<S: StoragePort + 'static>(
         },
     );
     let ev = GameEvent::custom("phone_sms", ts, serde_json::to_value(&sms).unwrap_or_default());
-    let stamped = state.events.dispatch(
+    let _stamped = state.events.dispatch(
         &EventContext {
             session_id: Uuid::nil(),
             account_id: None,
@@ -2169,19 +2477,9 @@ async fn handle_phone_sms_send<S: StoragePort + 'static>(
         },
         ev,
     );
-    state.broadcast_game_event(stamped);
-    if req.open_phone {
-        let _ = dispatch_admin_to_session(
-            &state,
-            req.session_id,
-            sixm_protocol::AdminAction::SetPhoneState {
-                state: Some(1),
-                mode: Some(1),
-                destroy: false,
-            },
-            "phone_open_for_sms",
-        );
-    }
+    // CON-7 / AUD-C3: Public /api/phone/sms MUST NOT dispatch AdminAction or globally broadcast private SMS.
+    let _ = req.open_phone;
+    let _ = req.session_id;
     Json(serde_json::json!({ "ok": true, "sms": sms }))
 }
 
@@ -2198,6 +2496,7 @@ async fn handle_ws_connection<S: StoragePort + 'static>(
 ) {
     let session_id = Uuid::new_v4();
     let (tx, mut rx) = mpsc::unbounded_channel::<ServerMessage>();
+    let (kick_tx, mut kick_rx) = oneshot::channel::<String>();
 
     {
         let mut sessions = state.sessions.write().unwrap();
@@ -2206,6 +2505,7 @@ async fn handle_ws_connection<S: StoragePort + 'static>(
             ConnectedSession {
                 session_id,
                 account_id: None,
+                username: None,
                 character_id: None,
                 display_name: None,
                 transform: EntityTransform::default(),
@@ -2213,6 +2513,8 @@ async fn handle_ws_connection<S: StoragePort + 'static>(
                 armor: 0,
                 auto_spawn_teleported: false,
                 telemetry: None,
+                key_ring: SessionKeyRing::new_random(session_id),
+                kick_tx: Arc::new(Mutex::new(Some(kick_tx))),
                 tx,
             },
         );
@@ -2229,22 +2531,35 @@ async fn handle_ws_connection<S: StoragePort + 'static>(
         }
     });
 
-    while let Some(Ok(frame)) = ws_rx.next().await {
-        match frame {
-            Message::Text(txt) => match serde_json::from_str::<ClientMessage>(&txt) {
-                Ok(msg) => state.handle_client_message(session_id, msg),
-                Err(e) => warn!(%session_id, "invalid json client message: {e}"),
-            },
-            Message::Binary(bin) => match decode_frame::<ClientMessage>(&bin) {
-                Ok((_, _, msg)) => state.handle_client_message(session_id, msg),
-                Err(e) => warn!(%session_id, "invalid binary client frame: {e}"),
-            },
-            Message::Close(_) => break,
-            _ => {}
+    loop {
+        tokio::select! {
+            _ = &mut kick_rx => {
+                // Allow brief flush of ServerMessage::Error("BANNED") before closing socket
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                break;
+            }
+            maybe_frame = ws_rx.next() => {
+                let Some(Ok(frame)) = maybe_frame else {
+                    break;
+                };
+                match frame {
+                    Message::Text(txt) => match serde_json::from_str::<ClientMessage>(&txt) {
+                        Ok(msg) => state.handle_client_message(session_id, msg),
+                        Err(e) => warn!(%session_id, "invalid json client message: {e}"),
+                    },
+                    Message::Binary(bin) => match decode_frame::<ClientMessage>(&bin) {
+                        Ok((_, _, msg)) => state.handle_client_message(session_id, msg),
+                        Err(e) => warn!(%session_id, "invalid binary client frame: {e}"),
+                    },
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
         }
     }
 
     send_task.abort();
+    state.emit_anticheat(AntiCheatSignal::SessionDisconnected { session_id });
     let removed = state.sessions.write().unwrap().remove(&session_id);
     if let Some(s) = removed {
         if let Some(cid) = s.character_id {
@@ -2268,6 +2583,18 @@ async fn handle_ws_connection<S: StoragePort + 'static>(
     }
 }
 
+/// Constant-time byte comparison to prevent timing side-channels on Bearer tokens (AUD-H2).
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 /// CON-7 Middleware: protects all `/api/admin/*` routes strictly on the server side.
 async fn require_admin_bearer<S: StoragePort + 'static>(
     State(state): State<Arc<RpServerState<S>>>,
@@ -2282,7 +2609,7 @@ async fn require_admin_bearer<S: StoragePort + 'static>(
                 .and_then(|v| v.to_str().ok())
                 .and_then(|s| s.strip_prefix("Bearer "))
                 .unwrap_or("");
-            if provided == expected.as_str() {
+            if constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
                 next.run(req).await
             } else {
                 (
@@ -2332,6 +2659,11 @@ pub fn build_router<S: StoragePort + 'static>(state: Arc<RpServerState<S>>) -> R
         .route("/api/admin/scripts/terminate", post(handle_admin_scripts_terminate::<S>))
         .route("/api/admin/blips/type", post(handle_admin_blips_type::<S>))
         .route("/api/admin/phone/state", post(handle_admin_phone_state::<S>))
+        .route("/api/admin/anticheat/rules", get(handle_admin_anticheat_rules))
+        .route("/api/admin/anticheat/violations", get(handle_admin_anticheat_violations::<S>))
+        .route("/api/admin/bans", get(handle_admin_bans_list::<S>).post(handle_admin_bans_add::<S>))
+        .route("/api/admin/bans/unban", post(handle_admin_bans_unban::<S>))
+        .route("/api/admin/security/rotate-keys", post(handle_admin_rotate_keys::<S>))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_admin_bearer::<S>,
@@ -2369,14 +2701,98 @@ pub fn build_router<S: StoragePort + 'static>(state: Arc<RpServerState<S>>) -> R
     app
 }
 
+#[derive(Debug, Deserialize)]
+struct AdminBanAddRequest {
+    #[serde(default)]
+    session_id: Option<Uuid>,
+    #[serde(default)]
+    account_id: Option<Uuid>,
+    #[serde(default)]
+    username: Option<String>,
+    reason: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct AdminUnbanRequest {
+    #[serde(default)]
+    account_id: Option<Uuid>,
+    #[serde(default)]
+    username: Option<String>,
+}
+
+async fn handle_admin_anticheat_rules() -> Json<serde_json::Value> {
+    let rules = anticheat_rule_catalog();
+    Json(serde_json::json!({ "count": rules.len(), "rules": rules }))
+}
+
+async fn handle_admin_anticheat_violations<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+) -> Json<serde_json::Value> {
+    let recent = state.anticheat_audit.recent(100);
+    Json(serde_json::json!({ "count": recent.len(), "violations": recent }))
+}
+
+async fn handle_admin_bans_list<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+) -> Json<serde_json::Value> {
+    let bans = state.bans.list();
+    Json(serde_json::json!({ "count": bans.len(), "bans": bans }))
+}
+
+async fn handle_admin_bans_add<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminBanAddRequest>,
+) -> Json<serde_json::Value> {
+    let rec = state.bans.add_ban(BanRecord {
+        ban_id: Uuid::new_v4(),
+        session_id: req.session_id,
+        account_id: req.account_id,
+        username: req.username,
+        rule_id: "ADMIN-MANUAL".into(),
+        reason: req.reason,
+        score: 100,
+        evidence: "Manual server admin ban".into(),
+        banned_at_ms: Utc::now().timestamp_millis(),
+        expires_at_ms: None,
+    });
+    if let Some(sid) = req.session_id {
+        state.enforce_ban(BanVerdict {
+            session_id: sid,
+            ban: rec.clone(),
+        });
+    }
+    Json(serde_json::json!({ "ok": true, "ban": rec }))
+}
+
+async fn handle_admin_bans_unban<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminUnbanRequest>,
+) -> Json<serde_json::Value> {
+    let removed = state
+        .bans
+        .unban(req.account_id, req.username.as_deref());
+    Json(serde_json::json!({ "ok": true, "removed": removed }))
+}
+
+async fn handle_admin_rotate_keys<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+) -> Json<serde_json::Value> {
+    let rotated = state.rotate_all_session_keys();
+    Json(serde_json::json!({ "ok": true, "rotated_sessions": rotated }))
+}
+
 pub struct RunningServer {
     pub addr: SocketAddr,
     pub server_task: JoinHandle<()>,
     pub tick_task: JoinHandle<()>,
+    pub anticheat_task: Option<JoinHandle<()>>,
 }
 
 impl RunningServer {
     pub fn shutdown(self) {
+        if let Some(ac) = self.anticheat_task {
+            ac.abort();
+        }
         self.tick_task.abort();
         self.server_task.abort();
     }
@@ -2388,6 +2804,20 @@ pub async fn spawn_server<S: StoragePort + 'static>(
     let listener = TcpListener::bind(&state.config.bind_addr).await?;
     let addr = listener.local_addr()?;
     let app = build_router(state.clone());
+
+    // Spawn dedicated asynchronous background Anti-Cheat Worker (CON-8: zero main-thread tick blocking)
+    let anticheat_task = state.anticheat_rx.lock().unwrap().take().map(|rx| {
+        let ban_state = state.clone();
+        spawn_anticheat_worker(
+            state.anticheat_config.clone(),
+            state.anticheat_audit.clone(),
+            state.bans.clone(),
+            rx,
+            move |verdict| {
+                ban_state.enforce_ban(verdict);
+            },
+        )
+    });
 
     let tick_state = state.clone();
     let interval_ms = (1000 / state.config.tick_rate_hz.max(1) as u64).max(10);
@@ -2438,6 +2868,7 @@ pub async fn spawn_server<S: StoragePort + 'static>(
         addr,
         server_task,
         tick_task,
+        anticheat_task,
     })
 }
 

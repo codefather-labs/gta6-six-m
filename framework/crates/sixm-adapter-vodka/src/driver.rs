@@ -158,7 +158,8 @@ impl Default for FreeroamBootstrapConfig {
     fn default() -> Self {
         Self {
             spawn_pos: None,
-            invincible: true,
+            // CON-8 AUD-C5: Never grant unilateral local godmode; invincibility is strictly server-authorized.
+            invincible: false,
             suppress_campaign_scripts: true,
         }
     }
@@ -655,6 +656,7 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                 ped_handle_hex: format!("0x{:016x}:{:016x}", ped.hi, ped.lo),
                 tick: st.tick_count,
                 timestamp_ms: now_ms,
+                ..Default::default()
             };
 
             if st.tick_count == 1 || st.tick_count % 300 == 0 {

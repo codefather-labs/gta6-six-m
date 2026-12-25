@@ -148,6 +148,7 @@ async fn game_event_contract_loopback_with_callback() {
         ped_handle_hex: "0x000200036b2da6d3:0f75da0b4d70cbb6".into(),
         tick: 1000,
         timestamp_ms: 1798154000000,
+        ..Default::default()
     };
     let t_msg = ClientMessage::UpdateTelemetry(telemetry.clone());
     let t_json = encode_frame(&t_msg, FrameCodec::Json).unwrap();
@@ -204,6 +205,7 @@ async fn admin_action_loopback_with_callback() {
         let msg = ServerMessage::AdminCommand {
             target_entity_id: None,
             action: action.clone(),
+            auth: None,
         };
         let j = encode_frame(&msg, FrameCodec::Json).unwrap();
         let (_, _, dj): (u16, FrameCodec, ServerMessage) = decode_frame(&j).unwrap();
@@ -262,6 +264,7 @@ async fn compat_spawn_and_equip_admin_actions_roundtrip_with_callback() {
         let msg = ServerMessage::AdminCommand {
             target_entity_id: None,
             action: action.clone(),
+            auth: None,
         };
         let j = encode_frame(&msg, FrameCodec::Json).unwrap();
         let (_, _, dj): (u16, FrameCodec, ServerMessage) = decode_frame(&j).unwrap();
@@ -278,6 +281,127 @@ async fn compat_spawn_and_equip_admin_actions_roundtrip_with_callback() {
             "SixM Compat AdminAction protocol verified: {} spawn/equip variants (SpawnVehicle, DeleteSpawnedVehicle, GiveWeaponWithMods, EquipApparel) round-tripped via JSON & MsgPack",
             actions.len()
         ),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn con8_dynamic_session_keys_hmac_signing_replay_and_rotation_with_callback() {
+    use sixm_protocol::{
+        canonical_admin_action_payload, canonical_teleport_payload, hex_decode_32, hex_encode,
+        hmac_sha256, sha256, AdminAction, CommandVerifyError, SessionKeyRing, CMD_KIND_ADMIN_ACTION,
+        CMD_KIND_TELEPORT, DEFAULT_COMMAND_TTL_MS,
+    };
+
+    // 1. NIST FIPS 180-4 SHA-256 test vector ("abc")
+    assert_eq!(
+        hex_encode(&sha256(b"abc")),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+
+    // 2. RFC 4231 Test Case 2 HMAC-SHA256 ("Jefe" / "what do ya want for nothing?")
+    assert_eq!(
+        hex_encode(&hmac_sha256(b"Jefe", b"what do ya want for nothing?")),
+        "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+    );
+
+    // 3. Server & Client SessionKeyRing handshake
+    let sid = Uuid::new_v4();
+    let mut server_ring = SessionKeyRing::new_random(sid);
+    let mut client_ring =
+        SessionKeyRing::from_hex(sid, &server_ring.current_key_hex(), server_ring.current_epoch)
+            .expect("valid hex key");
+
+    let now = 1_700_000_000_000i64;
+    let action = AdminAction::SetHealth { health: 150 };
+    let payload = canonical_admin_action_payload(&action);
+    let proof1 = server_ring.sign_payload(
+        CMD_KIND_ADMIN_ACTION,
+        None,
+        &payload,
+        now,
+        DEFAULT_COMMAND_TTL_MS,
+    );
+
+    // Valid signature passes
+    assert!(client_ring
+        .verify_payload(&proof1, CMD_KIND_ADMIN_ACTION, None, &payload, now + 50)
+        .is_ok());
+
+    // Replay of same seq is rejected
+    assert!(matches!(
+        client_ring.verify_payload(&proof1, CMD_KIND_ADMIN_ACTION, None, &payload, now + 60),
+        Err(CommandVerifyError::ReplayDetected { .. })
+    ));
+
+    // Tampered payload with fresh seq fails HMAC check
+    let proof2 = server_ring.sign_payload(
+        CMD_KIND_ADMIN_ACTION,
+        None,
+        &payload,
+        now + 100,
+        DEFAULT_COMMAND_TTL_MS,
+    );
+    let tampered = canonical_admin_action_payload(&AdminAction::SetInvincible { invincible: true });
+    assert_eq!(
+        client_ring.verify_payload(&proof2, CMD_KIND_ADMIN_ACTION, None, &tampered, now + 110),
+        Err(CommandVerifyError::InvalidSignature)
+    );
+
+    // Expired proof fails TTL check
+    assert!(matches!(
+        client_ring.verify_payload(
+            &proof2,
+            CMD_KIND_ADMIN_ACTION,
+            None,
+            &payload,
+            now + 60_000
+        ),
+        Err(CommandVerifyError::Expired { .. })
+    ));
+
+    // 4. Dynamic Key Rotation + grace window + new epoch verification
+    let (new_epoch, new_key_hex) = server_ring.rotate_random(now + 1000);
+    assert_eq!(new_epoch, 2);
+    let rot_msg = ServerMessage::KeyRotate {
+        key_epoch: new_epoch,
+        new_key_hex: new_key_hex.clone(),
+        issued_at_ms: now + 1000,
+    };
+    let encoded = encode_frame(&rot_msg, FrameCodec::Json).unwrap();
+    let (_, _, decoded): (u16, FrameCodec, ServerMessage) = decode_frame(&encoded).unwrap();
+    assert_eq!(decoded, rot_msg);
+
+    client_ring.install_rotated_key(
+        new_epoch,
+        hex_decode_32(&new_key_hex).unwrap(),
+        now + 1000,
+    );
+
+    let tp_payload = canonical_teleport_payload(
+        Vec3 {
+            x: -2338.0,
+            y: -5543.0,
+            z: 3.0,
+        },
+        Some(4.2),
+        true,
+    );
+    let proof3 = server_ring.sign_payload(
+        CMD_KIND_TELEPORT,
+        None,
+        &tp_payload,
+        now + 1100,
+        DEFAULT_COMMAND_TTL_MS,
+    );
+    assert_eq!(proof3.key_epoch, 2);
+    assert!(client_ring
+        .verify_payload(&proof3, CMD_KIND_TELEPORT, None, &tp_payload, now + 1120)
+        .is_ok());
+
+    maybe_emit_debug_callback(
+        "sixm-sec-proto",
+        "CON-8 Protocol Security verified: NIST SHA-256, RFC 4231 HMAC-SHA256, CommandAuthProof sign/verify, replay/tamper/TTL rejection, and KeyRotate epoch 1->2",
     )
     .await;
 }

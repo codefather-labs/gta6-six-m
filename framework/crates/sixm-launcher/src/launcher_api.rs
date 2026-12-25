@@ -524,18 +524,43 @@ impl LauncherRuntimeState {
 }
 
 /// CON-7 Security Check: Client launcher proxy ONLY allows public/player read-only routes
-/// and explicitly blocks `/api/admin/*` with `403 Forbidden`.
+/// using strict segment-by-segment validation (rejecting dot-segments, percent-encoding,
+/// backslashes, and any `/api/admin/*` or `/debug/*` traversal bypasses).
 fn is_allowed_client_proxy_path(path: &str) -> bool {
-    let clean = path.trim_start_matches('/');
-    if clean.starts_with("api/admin") || clean.starts_with("debug") {
+    if path.is_empty()
+        || path.contains('%')
+        || path.contains('\\')
+        || path.contains('\0')
+        || path.contains('?')
+        || path.contains('#')
+        || path.contains('@')
+        || path.contains("..")
+    {
         return false;
     }
-    clean == "api/status"
-        || clean == "api/world"
-        || clean == "api/player"
-        || clean == "api/player/assets"
-        || clean.starts_with("api/catalog/")
-        || clean.starts_with("api/phone/")
+    let clean = path.trim_start_matches('/');
+    let segments: Vec<&str> = clean.split('/').collect();
+    if segments.is_empty()
+        || segments.iter().any(|s| {
+            s.is_empty()
+                || *s == "."
+                || *s == ".."
+                || !s
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        })
+    {
+        return false;
+    }
+    match segments.as_slice() {
+        ["api", "status"]
+        | ["api", "world"]
+        | ["api", "player"]
+        | ["api", "player", "assets"] => true,
+        ["api", "catalog", rest @ ..] if !rest.is_empty() => true,
+        ["api", "phone", rest @ ..] if !rest.is_empty() => true,
+        _ => false,
+    }
 }
 
 async fn handle_get_state(State(st): State<Arc<LauncherRuntimeState>>) -> Json<LauncherUiState> {

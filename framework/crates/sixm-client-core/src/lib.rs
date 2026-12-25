@@ -6,7 +6,10 @@ pub mod runtime;
 pub use backend::{GameBackend, LocalPlayerSample};
 pub use interpolation::{interpolate_transform, lerp_angle_deg};
 pub use ipc::{spawn_nui_ipc, NuiIpcHub, RunningNuiIpc};
-pub use runtime::{start_client_runtime, ClientConfig, ClientError, ClientRuntimeHandle, ClientSnapshotState};
+pub use runtime::{
+    start_client_runtime, ClientConfig, ClientError, ClientRuntimeHandle, ClientSnapshotState,
+    SessionCommandVerifier,
+};
 
 #[cfg(test)]
 mod tests {
