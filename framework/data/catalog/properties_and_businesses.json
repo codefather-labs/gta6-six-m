@@ -1,0 +1,2049 @@
+{
+  "schema_version": 1,
+  "game_build": "GTA VI 1.0.2.1 (RAGE 9 Scarlett)",
+  "summary": {
+    "properties": 35,
+    "garages": 18,
+    "bank_items": 3,
+    "robbery_businesses": 175,
+    "robbery_business_types": {
+      "convenience": 71,
+      "fastfood": 21,
+      "jewelry": 20,
+      "pawn": 15,
+      "liquor": 14,
+      "fleeca": 8,
+      "payday": 7,
+      "shorefront": 6,
+      "lombank": 6,
+      "deli": 2,
+      "ammunation": 2,
+      "otherbank": 2,
+      "kiosk": 1
+    },
+    "gang_operations_and_banks": 44
+  },
+  "properties": [
+    {
+      "hash": "0x3bbf01dd",
+      "name": "property_apartment_bayside",
+      "label": "Bayside Apartment",
+      "meaning": "",
+      "confidence": "likely"
+    },
+    {
+      "hash": "0xf18f47a8",
+      "name": "property_apartment_bayside_cash_storage",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0xab3d0d94",
+      "name": "property_apartment_maritime_cash_storage",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0x01c675fb",
+      "name": "property_bil_penthouse",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0xd6b5e984",
+      "name": "property_impound_ambrosia",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0xa59cc17f",
+      "name": "property_impound_capri",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0xe1c83441",
+      "name": "property_impound_gellhorn",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0x5cb1c6eb",
+      "name": "property_impound_hamlet",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0x5c495342",
+      "name": "property_impound_key_lento",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0xbaaae931",
+      "name": "property_impound_leonard",
+      "label": "Leonard County Sheriff Impound",
+      "meaning": "",
+      "confidence": "likely"
+    },
+    {
+      "hash": "0xdf585731",
+      "name": "property_impound_lumox",
+      "label": "",
+      "meaning": "",
+      "confidence": "likely"
+    },
+    {
+      "hash": "0x0190d798",
+      "name": "property_impound_vice_beach",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0xeb56e815",
+      "name": "property_impound_vice_beach_headquarters",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0x93e591d7",
+      "name": "property_impound_vice_city",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0x007845b8",
+      "name": "property_impound_vice_dale",
+      "label": "Vice-Dale Police Impound",
+      "meaning": "",
+      "confidence": "likely"
+    },
+    {
+      "hash": "0x10cbefec",
+      "name": "property_jason_mailbox_cash_storage",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0x809f0363",
+      "name": "property_jason_mailbox_cash_storage_from_brian",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0xf8a15633",
+      "name": "property_jason_mailbox_cash_storage_from_cal",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0xfc1a7563",
+      "name": "property_jason_mailbox_cash_storage_from_donnie",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0x1bc8da6f",
+      "name": "property_jason_mailbox_cash_storage_from_kenton",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0x85e736e9",
+      "name": "property_jason_safehouse",
+      "label": "",
+      "meaning": "",
+      "confidence": "likely"
+    },
+    {
+      "hash": "0xf03af3b9",
+      "name": "property_jason_safehouse_cash_storage",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0x2bfc1c7d",
+      "name": "property_motel_portgellhorn",
+      "label": "",
+      "meaning": "",
+      "confidence": "likely"
+    },
+    {
+      "hash": "0x48e6d5c4",
+      "name": "property_motel_portgellhorn_cash_storage",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0x72254fb4",
+      "name": "property_ocean_beach_garage_int_lok_4",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0x82398b06",
+      "name": "property_ocean_beach_garage_sb_05",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0xd11302f8",
+      "name": "property_salton_garage",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0x3ce76600",
+      "name": "property_starlet_garage",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0x398a64a7",
+      "name": "property_stash_bighouse_01",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0x6785fcb1",
+      "name": "property_stash_bighouse_01_cash_storage",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0xbb1c2bf6",
+      "name": "property_stockyard_garage",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0xbad2e902",
+      "name": "property_storage",
+      "label": "",
+      "meaning": "",
+      "confidence": "named"
+    },
+    {
+      "hash": "0xf773fc77",
+      "name": "property_storage_impound",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0x1d2920c4",
+      "name": "property_washington_beach_garage",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0x3a65e599",
+      "name": "property_watson_bay_garage_ma_mar_04",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    }
+  ],
+  "garages": [
+    {
+      "hash": "0xb614395b",
+      "name": "garage_01",
+      "label": "",
+      "meaning": "",
+      "confidence": "named"
+    },
+    {
+      "hash": "0x87d55cde",
+      "name": "garage_02",
+      "label": "",
+      "meaning": "",
+      "confidence": "named"
+    },
+    {
+      "hash": "0xfb904456",
+      "name": "garage_03",
+      "label": "",
+      "meaning": "",
+      "confidence": "named"
+    },
+    {
+      "hash": "0x39a4ca32",
+      "name": "garage_container_billionaire_penthouse",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0x66070d76",
+      "name": "garage_container_crosstown_garage_nm_14",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0x7bcb4aba",
+      "name": "garage_container_impound",
+      "label": "",
+      "meaning": "",
+      "confidence": "likely"
+    },
+    {
+      "hash": "0x3d306c43",
+      "name": "garage_container_impound_ambient",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0x6dbb8edf",
+      "name": "garage_container_ocean_beach_garage_int_lok_4",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0x25f58e12",
+      "name": "garage_container_ocean_beach_garage_sb_05",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0xfb720888",
+      "name": "garage_container_port_gellhorn_tw10_11c",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0x29a5f3a0",
+      "name": "garage_container_safehouse_ambient",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0x7b8b2cca",
+      "name": "garage_container_salton_garage",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0xeaaf1456",
+      "name": "garage_container_starlet_garage",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0x30824fc9",
+      "name": "garage_container_stockyard_garage",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0x3e3e4b9b",
+      "name": "garage_container_washington_beach_garage",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0xbd18c60d",
+      "name": "garage_container_watson_bay_ma_mar_04",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0x5919b7d0",
+      "name": "garage_impound_01",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    },
+    {
+      "hash": "0x46e1135f",
+      "name": "garage_impound_02",
+      "label": "",
+      "meaning": "",
+      "confidence": "confirmed"
+    }
+  ],
+  "bank_items": [
+    {
+      "hash": "0x33d93b8c",
+      "name": "bank_checking",
+      "label": "",
+      "meaning": "",
+      "confidence": "named"
+    },
+    {
+      "hash": "0xb26ad4a1",
+      "name": "bank_frozen",
+      "label": "",
+      "meaning": "",
+      "confidence": "named"
+    },
+    {
+      "hash": "0x3cc125de",
+      "name": "bank_savings",
+      "label": "",
+      "meaning": "",
+      "confidence": "named"
+    }
+  ],
+  "businesses": [
+    {
+      "id": "0x685c3489",
+      "type": "ammunation",
+      "label": "Pawn & Gun - Port Gellhorn",
+      "name": "ammunation_tw10_04b_sg8692",
+      "flags": ""
+    },
+    {
+      "id": "0xb489bb73",
+      "type": "ammunation",
+      "label": "Vice City Gun & Pawn",
+      "name": "ammunation_sn_45_sg11284",
+      "flags": ""
+    },
+    {
+      "id": "0x16703b0b",
+      "type": "convenience",
+      "label": "¡Superprecios! Market",
+      "name": "convenience_sb_33_sg11200",
+      "flags": ""
+    },
+    {
+      "id": "0x59124834",
+      "type": "convenience",
+      "label": "247 - Bayside",
+      "name": "convenience_nm_08_sg11118",
+      "flags": ""
+    },
+    {
+      "id": "0xe60a0b3d",
+      "type": "convenience",
+      "label": "247 - Belville",
+      "name": "convenience_lo_spl_07_sg81513",
+      "flags": ""
+    },
+    {
+      "id": "0x0bab32ce",
+      "type": "convenience",
+      "label": "247 - Downtown",
+      "name": "convenience_dn_11_sg10842",
+      "flags": ""
+    },
+    {
+      "id": "0x45bb24f9",
+      "type": "convenience",
+      "label": "247 - Emerald Springs",
+      "name": "convenience_lo_orc_02_sg10713",
+      "flags": ""
+    },
+    {
+      "id": "0x31211e9a",
+      "type": "convenience",
+      "label": "247 - Hamlet",
+      "name": "convenience_tw2_10_sg10711",
+      "flags": ""
+    },
+    {
+      "id": "0xaee411c4",
+      "type": "convenience",
+      "label": "247 - Key Lento",
+      "name": "convenience_ky_28_sg10999",
+      "flags": ""
+    },
+    {
+      "id": "0x02ac6134",
+      "type": "convenience",
+      "label": "247 - Millport",
+      "name": "convenience_nb_tpk_05_sg70889",
+      "flags": ""
+    },
+    {
+      "id": "0x6b1d9c99",
+      "type": "convenience",
+      "label": "247 - Ocean Beach",
+      "name": "",
+      "flags": ""
+    },
+    {
+      "id": "0xffb926cb",
+      "type": "convenience",
+      "label": "247 - Port Gellhorn",
+      "name": "convenience_tw10_04_sg10553",
+      "flags": ""
+    },
+    {
+      "id": "0xcb1a5297",
+      "type": "convenience",
+      "label": "247 - Waning Sands",
+      "name": "convenience_nb_lel_01_sg81524",
+      "flags": ""
+    },
+    {
+      "id": "0xb250c982",
+      "type": "convenience",
+      "label": "247 - Washington Beach",
+      "name": "convenience_nb_02_sg11066",
+      "flags": ""
+    },
+    {
+      "id": "0x2b95adf0",
+      "type": "convenience",
+      "label": "247 - West Kalaga",
+      "name": "convenience_fh_shl_05_sg84236",
+      "flags": ""
+    },
+    {
+      "id": "0xfaec63b5",
+      "type": "convenience",
+      "label": "247 - West Vice-Dale County",
+      "name": "convenience_ma_cnw_02_sg10715",
+      "flags": ""
+    },
+    {
+      "id": "0x779f8d42",
+      "type": "convenience",
+      "label": "Alpha Convenience Store - Belville",
+      "name": "convenience_tw5_12b_sg81520",
+      "flags": ""
+    },
+    {
+      "id": "0xb1b87b00",
+      "type": "convenience",
+      "label": "Alpha Convenience Store - Gellhorn",
+      "name": "convenience_lo_int1_02_sg13176",
+      "flags": ""
+    },
+    {
+      "id": "0xf2f92fff",
+      "type": "convenience",
+      "label": "Blessed Food Market",
+      "name": "convenience_sn_20_sg11257",
+      "flags": ""
+    },
+    {
+      "id": "0xd62ec2ce",
+      "type": "convenience",
+      "label": "Bunch Farms Country Store",
+      "name": "",
+      "flags": ""
+    },
+    {
+      "id": "0x22a6e5a1",
+      "type": "convenience",
+      "label": "Cane Grocery",
+      "name": "convenience_tw3_12_sg10712",
+      "flags": ""
+    },
+    {
+      "id": "0xd146b65b",
+      "type": "convenience",
+      "label": "Dale's Shopwell",
+      "name": "",
+      "flags": ""
+    },
+    {
+      "id": "0xd8e7cb0b",
+      "type": "convenience",
+      "label": "Delgado & Sons",
+      "name": "convenience_id_20_sg10959",
+      "flags": ""
+    },
+    {
+      "id": "0x69fddb54",
+      "type": "convenience",
+      "label": "Eager Beaver Express",
+      "name": "",
+      "flags": ""
+    },
+    {
+      "id": "0x90c3765c",
+      "type": "convenience",
+      "label": "Emerald Springs Country Store",
+      "name": "",
+      "flags": ""
+    },
+    {
+      "id": "0x9adfda57",
+      "type": "convenience",
+      "label": "Emilio's Auto Center Food Store",
+      "name": "convenience_sn_44_sg11278",
+      "flags": ""
+    },
+    {
+      "id": "0x975d27c5",
+      "type": "convenience",
+      "label": "Globe Oil Food Center - Crosstown",
+      "name": "convenience_nm_36_sg10719",
+      "flags": ""
+    },
+    {
+      "id": "0xd55baccd",
+      "type": "convenience",
+      "label": "Globe Oil Food Center - Hamlet",
+      "name": "convenience_tw2_11_sg10726",
+      "flags": ""
+    },
+    {
+      "id": "0x4ce53748",
+      "type": "convenience",
+      "label": "Huck's Pump N Go",
+      "name": "convenience_fh_shl_01_sg70901",
+      "flags": ""
+    },
+    {
+      "id": "0xc79987f5",
+      "type": "convenience",
+      "label": "Hugo's Quick-Mart",
+      "name": "convenience_sn_35_sg11270",
+      "flags": ""
+    },
+    {
+      "id": "0x63149819",
+      "type": "convenience",
+      "label": "Jim's Mini Mart",
+      "name": "convenience_tw7_08_sg11479",
+      "flags": ""
+    },
+    {
+      "id": "0x5ff9fcd3",
+      "type": "convenience",
+      "label": "Leonida Key Lento Mini Mart",
+      "name": "convenience_ky_46_sg11013",
+      "flags": ""
+    },
+    {
+      "id": "0x9d630954",
+      "type": "convenience",
+      "label": "Leonida Truck Stop",
+      "name": "convenience_tw2_03_sg10724",
+      "flags": ""
+    },
+    {
+      "id": "0x4647837b",
+      "type": "convenience",
+      "label": "LTD Food Mart - Capri",
+      "name": "convenience_tw4_14_sg10727",
+      "flags": ""
+    },
+    {
+      "id": "0x9b4c698d",
+      "type": "convenience",
+      "label": "LTD Food Mart - Hamlet",
+      "name": "convenience_tw2_05_sg10725",
+      "flags": ""
+    },
+    {
+      "id": "0x6f2e2636",
+      "type": "convenience",
+      "label": "LTD Food Mart - Ocean Beach",
+      "name": "convenience_sb_31_sg11198",
+      "flags": ""
+    },
+    {
+      "id": "0x7f6f79ad",
+      "type": "convenience",
+      "label": "Poppers Convenience Store",
+      "name": "convenience_tw7_18_sg11487",
+      "flags": ""
+    },
+    {
+      "id": "0x440c291e",
+      "type": "convenience",
+      "label": "Quick Picks Mini Mart",
+      "name": "convenience_dn_25_sg10870",
+      "flags": ""
+    },
+    {
+      "id": "0x590f5f17",
+      "type": "convenience",
+      "label": "Ramon's Groceries",
+      "name": "convenience_tw2_06_sg11397",
+      "flags": ""
+    },
+    {
+      "id": "0xaa369fcc",
+      "type": "convenience",
+      "label": "Randy's Big Gas Mart",
+      "name": "convenience_tw7_19_sg11489",
+      "flags": ""
+    },
+    {
+      "id": "0xb4138891",
+      "type": "convenience",
+      "label": "Redshaw's General Store",
+      "name": "",
+      "flags": ""
+    },
+    {
+      "id": "0x2e364eaa",
+      "type": "convenience",
+      "label": "Rico's Convenience Store",
+      "name": "convenience_sn_37_sg11274",
+      "flags": ""
+    },
+    {
+      "id": "0x863e76c7",
+      "type": "convenience",
+      "label": "Righto Cash & Carry",
+      "name": "",
+      "flags": ""
+    },
+    {
+      "id": "0xa8f78a48",
+      "type": "convenience",
+      "label": "RON Stop'N'Snack - Balsero",
+      "name": "convenience_id_23e_sg10970",
+      "flags": ""
+    },
+    {
+      "id": "0x4b7f9792",
+      "type": "convenience",
+      "label": "RON Stop'N'Snack - Balsero",
+      "name": "convenience_id_25_sg10971",
+      "flags": ""
+    },
+    {
+      "id": "0x59e19801",
+      "type": "convenience",
+      "label": "RON Stop'N'Snack - Bayside",
+      "name": "convenience_nm_06b_sg10717",
+      "flags": ""
+    },
+    {
+      "id": "0xc7abe44a",
+      "type": "convenience",
+      "label": "RON Stop'N'Snack - Little Cuba",
+      "name": "convenience_ss_16_sg11293",
+      "flags": ""
+    },
+    {
+      "id": "0xdeaf37ba",
+      "type": "convenience",
+      "label": "RON Stop'N'Snack - Salton",
+      "name": "convenience_ss_03_sg10722",
+      "flags": ""
+    },
+    {
+      "id": "0x79eca914",
+      "type": "convenience",
+      "label": "RON Stop'N'Snack - Southside",
+      "name": "convenience_ss_56_sg10723",
+      "flags": ""
+    },
+    {
+      "id": "0xd9e40fe7",
+      "type": "convenience",
+      "label": "RON Stop'N'Snack - Washington Beach",
+      "name": "convenience_nb_25_sg11082",
+      "flags": ""
+    },
+    {
+      "id": "0xed282625",
+      "type": "convenience",
+      "label": "Sugar Shack",
+      "name": "",
+      "flags": "inferred"
+    },
+    {
+      "id": "0xef5c3bd1",
+      "type": "convenience",
+      "label": "Trotman's Supermarket",
+      "name": "convenience_nb_nrb_01_sg70898",
+      "flags": ""
+    },
+    {
+      "id": "0x73d254b9",
+      "type": "convenience",
+      "label": "Tucker's Citrus Farms",
+      "name": "convenience_lo_orc_01_sg13770",
+      "flags": ""
+    },
+    {
+      "id": "0xaa24df40",
+      "type": "convenience",
+      "label": "Vetiver Minimarket",
+      "name": "convenience_sn_17_sg11250",
+      "flags": ""
+    },
+    {
+      "id": "0x76e8aa7a",
+      "type": "convenience",
+      "label": "Wells Rosa",
+      "name": "convenience_ds_27_sg10928",
+      "flags": ""
+    },
+    {
+      "id": "0x59e0db98",
+      "type": "convenience",
+      "label": "Xero Food Mart - Ambrosia",
+      "name": "convenience_tw3_14_sg11435",
+      "flags": ""
+    },
+    {
+      "id": "0xf3c726b7",
+      "type": "convenience",
+      "label": "Xero Food Mart - Belville",
+      "name": "convenience_lo_spl_07_sg81512",
+      "flags": ""
+    },
+    {
+      "id": "0x7563e914",
+      "type": "convenience",
+      "label": "Xero Food Mart - Buckskin Swamp",
+      "name": "",
+      "flags": ""
+    },
+    {
+      "id": "0xcf3fa435",
+      "type": "convenience",
+      "label": "Xero Food Mart - Buckskin Swamp",
+      "name": "",
+      "flags": ""
+    },
+    {
+      "id": "0x1bbcb6f3",
+      "type": "convenience",
+      "label": "Xero Food Mart - Capri",
+      "name": "convenience_tw4_31_sg11460",
+      "flags": ""
+    },
+    {
+      "id": "0xba991f38",
+      "type": "convenience",
+      "label": "Xero Food Mart - Crosstown",
+      "name": "convenience_nm_19_sg10718",
+      "flags": ""
+    },
+    {
+      "id": "0xb36c8845",
+      "type": "convenience",
+      "label": "Xero Food Mart - Grassrivers",
+      "name": "convenience_ma_mar_04_sg10716",
+      "flags": ""
+    },
+    {
+      "id": "0x1d4eb308",
+      "type": "convenience",
+      "label": "Xero Food Mart - Grassrivers",
+      "name": "convenience_ma_mar_05_sg11031",
+      "flags": ""
+    },
+    {
+      "id": "0x16942e4a",
+      "type": "convenience",
+      "label": "Xero Food Mart - La Perle",
+      "name": "convenience_sn_02_sg10720",
+      "flags": ""
+    },
+    {
+      "id": "0xd1c33c01",
+      "type": "convenience",
+      "label": "Xero Food Mart - Millport",
+      "name": "convenience_nb_nrb_01_sg80004",
+      "flags": ""
+    },
+    {
+      "id": "0x242b298c",
+      "type": "convenience",
+      "label": "Xero Food Mart - Rockridge",
+      "name": "convenience_sn_28_sg10721",
+      "flags": ""
+    },
+    {
+      "id": "0x83fed7a1",
+      "type": "convenience",
+      "label": "Xero Food Mart - Salton",
+      "name": "convenience_ss_18_sg11294",
+      "flags": ""
+    },
+    {
+      "id": "0x8c147a96",
+      "type": "convenience",
+      "label": "Xero Food Mart - South Kelly County",
+      "name": "convenience_ma_cfm_02_sg10714",
+      "flags": ""
+    },
+    {
+      "id": "0xd6034104",
+      "type": "convenience",
+      "label": "Xero Food Mart - Southside",
+      "name": "",
+      "flags": ""
+    },
+    {
+      "id": "0x5dbc7382",
+      "type": "convenience",
+      "label": "Xero Food Mart - Southwind",
+      "name": "convenience_tr_abi_02_sg94026",
+      "flags": ""
+    },
+    {
+      "id": "0xec919f83",
+      "type": "convenience",
+      "label": "Xero Food Mart - Tequesta",
+      "name": "convenience_ds_01_sg10888",
+      "flags": ""
+    },
+    {
+      "id": "0xdfb782a4",
+      "type": "convenience",
+      "label": "Xero Food Mart - Waning Sands",
+      "name": "",
+      "flags": ""
+    },
+    {
+      "id": "0x65689e79",
+      "type": "convenience",
+      "label": "XYZ Market",
+      "name": "convenience_nm_24_sg11137",
+      "flags": ""
+    },
+    {
+      "id": "0x9da91dea",
+      "type": "deli",
+      "label": "Asian Fusion",
+      "name": "deli_tw10_03_sg10597",
+      "flags": ""
+    },
+    {
+      "id": "0x155acc78",
+      "type": "deli",
+      "label": "La Madre Cafeteria",
+      "name": "deli_sn_44_sg71492",
+      "flags": ""
+    },
+    {
+      "id": "0xfea7bb55",
+      "type": "fastfood",
+      "label": "Burger Shot - Ocean Beach",
+      "name": "fastfood_sb_27_sg10617",
+      "flags": ""
+    },
+    {
+      "id": "0xebde8fce",
+      "type": "fastfood",
+      "label": "Chacey's - Ocean Beach",
+      "name": "fastfood_sb_27_sg5508",
+      "flags": ""
+    },
+    {
+      "id": "0xd4764cc9",
+      "type": "fastfood",
+      "label": "Chacey's - Salton",
+      "name": "fastfooddrivethru_ss_01_sg24008",
+      "flags": ""
+    },
+    {
+      "id": "0x6376511e",
+      "type": "fastfood",
+      "label": "Chacey's - Southside",
+      "name": "fastfooddrivethru_ss_72_sg24054",
+      "flags": ""
+    },
+    {
+      "id": "0xe94367ce",
+      "type": "fastfood",
+      "label": "Frank's Waffles",
+      "name": "fastfood_ds_11_sg11640",
+      "flags": ""
+    },
+    {
+      "id": "0x3f25a897",
+      "type": "fastfood",
+      "label": "Marbles - Ambrosia",
+      "name": "fastfooddrivethru_tw3_06_sg11429",
+      "flags": ""
+    },
+    {
+      "id": "0xbc291d78",
+      "type": "fastfood",
+      "label": "Marbles - Key Lento",
+      "name": "fastfood_ky_28_sg8563",
+      "flags": ""
+    },
+    {
+      "id": "0x40133175",
+      "type": "fastfood",
+      "label": "Marbles - Salton",
+      "name": "fastfooddrivethru_ss_43_sg11951",
+      "flags": ""
+    },
+    {
+      "id": "0x1a6ee210",
+      "type": "fastfood",
+      "label": "Marbles - West Vice-Dale County",
+      "name": "fastfooddrivethru_ma_cnw_02_sg11912",
+      "flags": ""
+    },
+    {
+      "id": "0x91475d35",
+      "type": "fastfood",
+      "label": "Peewees - Belville",
+      "name": "fastfooddrivethru_tw5_05_sg24168",
+      "flags": ""
+    },
+    {
+      "id": "0x677722e1",
+      "type": "fastfood",
+      "label": "Peewees - Rockridge",
+      "name": "fastfooddrivethru_sn_47_sg10621",
+      "flags": ""
+    },
+    {
+      "id": "0x3ab1ff72",
+      "type": "fastfood",
+      "label": "Peewees - Southside",
+      "name": "fastfooddrivethru_ss_72_sg24053",
+      "flags": ""
+    },
+    {
+      "id": "0x69f05d99",
+      "type": "fastfood",
+      "label": "Pollo Diablo - Hamlet",
+      "name": "fastfooddrivethru_tw2_08_sg11398",
+      "flags": ""
+    },
+    {
+      "id": "0x09a89abc",
+      "type": "fastfood",
+      "label": "Pollo Diablo - Millport",
+      "name": "fastfooddrivethru_nb_tpk_05_sg64454",
+      "flags": ""
+    },
+    {
+      "id": "0xb11f8471",
+      "type": "fastfood",
+      "label": "Pollo Diablo - Ocean Beach",
+      "name": "fastfood_sb_27_sg5511",
+      "flags": ""
+    },
+    {
+      "id": "0xc6160d96",
+      "type": "fastfood",
+      "label": "Pollo Diablo - VCIA",
+      "name": "fastfooddrivethru_ss_30_sg12395",
+      "flags": ""
+    },
+    {
+      "id": "0x973c2c49",
+      "type": "fastfood",
+      "label": "Pollo Diablo - Waning Sands",
+      "name": "fastfooddrivethru_nb_lel01_sg81522",
+      "flags": ""
+    },
+    {
+      "id": "0xb2d46cfc",
+      "type": "fastfood",
+      "label": "Taco Bomb - Belville",
+      "name": "fastfooddrivethru_tw5_11_sg81020",
+      "flags": ""
+    },
+    {
+      "id": "0x4cb2501f",
+      "type": "fastfood",
+      "label": "Taco Bomb - Gellhorn",
+      "name": "fastfooddrivethru_lo_int1_02_sg13191",
+      "flags": ""
+    },
+    {
+      "id": "0xb6f080e3",
+      "type": "fastfood",
+      "label": "Taco Bomb - Waning Sands",
+      "name": "fastfooddrivethru_nb_lel_01_sg94031",
+      "flags": ""
+    },
+    {
+      "id": "0xd6237945",
+      "type": "fastfood",
+      "label": "Taco Bomb - West Kalaga",
+      "name": "fastfooddrivethru_fh_shl_05_sg84234",
+      "flags": ""
+    },
+    {
+      "id": "0xf11a988d",
+      "type": "fleeca",
+      "label": "Fleeca - Downtown",
+      "name": "bank_dn_20_sg10608",
+      "flags": "large"
+    },
+    {
+      "id": "0x7766a407",
+      "type": "fleeca",
+      "label": "Fleeca - Key Lento",
+      "name": "",
+      "flags": "small"
+    },
+    {
+      "id": "0x2b180578",
+      "type": "fleeca",
+      "label": "Fleeca - Ocean Beach",
+      "name": "bank_sb_17_sg8334",
+      "flags": "small"
+    },
+    {
+      "id": "0x6f955edd",
+      "type": "fleeca",
+      "label": "Fleeca - Ocean Beach",
+      "name": "bank_sb_32_sg8335",
+      "flags": "large"
+    },
+    {
+      "id": "0x0c2f516b",
+      "type": "fleeca",
+      "label": "Fleeca - Peacock Bay",
+      "name": "bank_ds_22_sg10610",
+      "flags": "large"
+    },
+    {
+      "id": "0x22c7ce5a",
+      "type": "fleeca",
+      "label": "Fleeca - Tequesta",
+      "name": "bank_ds_09_sg8333",
+      "flags": "small"
+    },
+    {
+      "id": "0xb23735cd",
+      "type": "fleeca",
+      "label": "Fleeca - VCIA",
+      "name": "bank_ss_29_sg10611",
+      "flags": "large"
+    },
+    {
+      "id": "0x1566072a",
+      "type": "fleeca",
+      "label": "Fleeca - Washington Beach",
+      "name": "bank_nb_23_sg10606",
+      "flags": "large"
+    },
+    {
+      "id": "0xbecb39d8",
+      "type": "jewelry",
+      "label": "All That Glitters",
+      "name": "jewelry_dn_05b_sg10829",
+      "flags": ""
+    },
+    {
+      "id": "0x58cf004b",
+      "type": "jewelry",
+      "label": "Ayoka Jewelers",
+      "name": "",
+      "flags": ""
+    },
+    {
+      "id": "0x0179139d",
+      "type": "jewelry",
+      "label": "Blanc & Giroux",
+      "name": "jewelry_nm_01b_sg11097",
+      "flags": ""
+    },
+    {
+      "id": "0xffb6d4a4",
+      "type": "jewelry",
+      "label": "Brilliant Cuts",
+      "name": "jewelry_tw5_06_sg11463",
+      "flags": ""
+    },
+    {
+      "id": "0x89602855",
+      "type": "jewelry",
+      "label": "Covgari",
+      "name": "jewelry_nm_02_sg11100",
+      "flags": ""
+    },
+    {
+      "id": "0x47cc4c94",
+      "type": "jewelry",
+      "label": "Crown Jewels",
+      "name": "jewelry_id_23c_sg79859",
+      "flags": ""
+    },
+    {
+      "id": "0xcbac4a98",
+      "type": "jewelry",
+      "label": "Donovan Banks & Co.",
+      "name": "jewelry_ds_23_sg10926",
+      "flags": ""
+    },
+    {
+      "id": "0xb349f375",
+      "type": "jewelry",
+      "label": "ICEGEM Diamonds & Watches",
+      "name": "jewelry_dn_21_sg10862",
+      "flags": ""
+    },
+    {
+      "id": "0x16ac21b3",
+      "type": "jewelry",
+      "label": "Kowalski",
+      "name": "jewelry_nb_lel_02_sg11049",
+      "flags": ""
+    },
+    {
+      "id": "0x32ebec61",
+      "type": "jewelry",
+      "label": "Legendary Custom Jewelry",
+      "name": "jewelry_sb_27_sg5515",
+      "flags": ""
+    },
+    {
+      "id": "0x66a032cd",
+      "type": "jewelry",
+      "label": "Marshal's",
+      "name": "jewelry_nb_57_sg11089",
+      "flags": ""
+    },
+    {
+      "id": "0xcaa6518e",
+      "type": "jewelry",
+      "label": "Peacock",
+      "name": "jewelry_dn_05b_sg10828",
+      "flags": ""
+    },
+    {
+      "id": "0xbc9492c2",
+      "type": "jewelry",
+      "label": "Plush",
+      "name": "jewelry_ds_09_sg10905",
+      "flags": ""
+    },
+    {
+      "id": "0x6a9ef610",
+      "type": "jewelry",
+      "label": "Richardson Jewelry & Diamonds",
+      "name": "jewelry_dn_20_sg10855",
+      "flags": ""
+    },
+    {
+      "id": "0xf9dbbf07",
+      "type": "jewelry",
+      "label": "Rococo Rich",
+      "name": "jewelry_sb_11_sg11168",
+      "flags": ""
+    },
+    {
+      "id": "0x428c8127",
+      "type": "jewelry",
+      "label": "Roval Jewelry",
+      "name": "jewelry_nm_02_sg11099",
+      "flags": ""
+    },
+    {
+      "id": "0x827f773c",
+      "type": "jewelry",
+      "label": "Skala",
+      "name": "jewelry_nb_lel_02_sg11063",
+      "flags": ""
+    },
+    {
+      "id": "0xdf2db5c7",
+      "type": "jewelry",
+      "label": "The Jewelry Place",
+      "name": "jewelry_id_23c_sg79910",
+      "flags": ""
+    },
+    {
+      "id": "0xa392952e",
+      "type": "jewelry",
+      "label": "The Siren's Chest",
+      "name": "jewelry_ky_24_sg10996",
+      "flags": ""
+    },
+    {
+      "id": "0xf96c2437",
+      "type": "jewelry",
+      "label": "Victoria Lee Jeweler",
+      "name": "jewelry_tw4_21_sg11453",
+      "flags": ""
+    },
+    {
+      "id": "0x4694facc",
+      "type": "kiosk",
+      "label": "Brodies Snack Bar - Waning Sands",
+      "name": "kiosk_nb_lel_02_sg97716",
+      "flags": ""
+    },
+    {
+      "id": "0xe84c867e",
+      "type": "liquor",
+      "label": "Ambrosia Liquors",
+      "name": "liquor_tw3_06_sg10730",
+      "flags": ""
+    },
+    {
+      "id": "0xc36b9e22",
+      "type": "liquor",
+      "label": "Corked Wine Bank",
+      "name": "liquor_sb_49_sg11220",
+      "flags": ""
+    },
+    {
+      "id": "0xada38d42",
+      "type": "liquor",
+      "label": "Discount Liquors",
+      "name": "liquor_ss_68_sg11347",
+      "flags": ""
+    },
+    {
+      "id": "0xcbcf59dd",
+      "type": "liquor",
+      "label": "Dutch Courage",
+      "name": "",
+      "flags": ""
+    },
+    {
+      "id": "0x66766cdb",
+      "type": "liquor",
+      "label": "Liquor Store",
+      "name": "",
+      "flags": ""
+    },
+    {
+      "id": "0x7927fc97",
+      "type": "liquor",
+      "label": "Ocean Beach Liquor",
+      "name": "",
+      "flags": ""
+    },
+    {
+      "id": "0x7ce0aade",
+      "type": "liquor",
+      "label": "One Stop Liquor - Key Lento",
+      "name": "liquor_ky_23_sg10994",
+      "flags": ""
+    },
+    {
+      "id": "0x03040242",
+      "type": "liquor",
+      "label": "One Stop Liquor - Ocean Beach",
+      "name": "liquor_sb_47_sg11217",
+      "flags": ""
+    },
+    {
+      "id": "0x74b5f13b",
+      "type": "liquor",
+      "label": "Palmis Liquor",
+      "name": "",
+      "flags": ""
+    },
+    {
+      "id": "0xa6bc8c2f",
+      "type": "liquor",
+      "label": "Three Sheets Liquor",
+      "name": "",
+      "flags": ""
+    },
+    {
+      "id": "0xd51cefaa",
+      "type": "liquor",
+      "label": "Uncle Jack's Liquor - Bayside",
+      "name": "",
+      "flags": ""
+    },
+    {
+      "id": "0x6f11c9d9",
+      "type": "liquor",
+      "label": "Uncle Jack's Liquor - Port Gellhorn",
+      "name": "liquor_tw10_05e_sg10601",
+      "flags": ""
+    },
+    {
+      "id": "0x75489175",
+      "type": "liquor",
+      "label": "Uncle Jack's Liquor - Tequesta",
+      "name": "liquor_ds_05_sg10896",
+      "flags": ""
+    },
+    {
+      "id": "0xd8d1e843",
+      "type": "liquor",
+      "label": "Zak's Liquor",
+      "name": "liquor_sn_05_sg11236",
+      "flags": ""
+    },
+    {
+      "id": "0x7e8e1a62",
+      "type": "lombank",
+      "label": "Lombank - Bayside",
+      "name": "",
+      "flags": "large"
+    },
+    {
+      "id": "0xc55cca6c",
+      "type": "lombank",
+      "label": "Lombank - Downtown",
+      "name": "bank_dn_27_sg10875",
+      "flags": "large"
+    },
+    {
+      "id": "0xe9f95df9",
+      "type": "lombank",
+      "label": "Lombank - Ocean Beach",
+      "name": "",
+      "flags": "large"
+    },
+    {
+      "id": "0x4e0ef11d",
+      "type": "lombank",
+      "label": "Lombank - Ocean Beach",
+      "name": "bank_sb_31_sg11197",
+      "flags": "large"
+    },
+    {
+      "id": "0x1dcac6d7",
+      "type": "lombank",
+      "label": "Lombank - Ocean Beach",
+      "name": "bank_sb_47_sg11215",
+      "flags": "small"
+    },
+    {
+      "id": "0x9daaa2f6",
+      "type": "lombank",
+      "label": "Lombank - Peacock Bay",
+      "name": "bank_ds_26_sg10927",
+      "flags": "small"
+    },
+    {
+      "id": "0xa973392d",
+      "type": "otherbank",
+      "label": "Druthers State Bank",
+      "name": "",
+      "flags": "large"
+    },
+    {
+      "id": "0x9b0e2588",
+      "type": "otherbank",
+      "label": "Gibson Brothers Bank",
+      "name": "",
+      "flags": "large"
+    },
+    {
+      "id": "0x623f0093",
+      "type": "pawn",
+      "label": "Avery Pawn",
+      "name": "pawn_tw10_05e_sg10560",
+      "flags": ""
+    },
+    {
+      "id": "0xb57115fe",
+      "type": "pawn",
+      "label": "Buck's Jewelry & Pawn",
+      "name": "pawn_tw10_02c_sg10564",
+      "flags": ""
+    },
+    {
+      "id": "0x76ec4459",
+      "type": "pawn",
+      "label": "Casa de Empeño",
+      "name": "pawn_sb_03_sg11161",
+      "flags": ""
+    },
+    {
+      "id": "0x37e744ca",
+      "type": "pawn",
+      "label": "Dorado Pawn Shop",
+      "name": "pawn_sn_44_sg11279",
+      "flags": ""
+    },
+    {
+      "id": "0x2d638f9a",
+      "type": "pawn",
+      "label": "Down Town Pawn",
+      "name": "pawn_nm_24_sg11138",
+      "flags": ""
+    },
+    {
+      "id": "0xe5454bee",
+      "type": "pawn",
+      "label": "Ernesto's Pawn",
+      "name": "pawn_ss_60_sg11341",
+      "flags": ""
+    },
+    {
+      "id": "0xd28cd5fa",
+      "type": "pawn",
+      "label": "Fast Cash",
+      "name": "",
+      "flags": ""
+    },
+    {
+      "id": "0xb2660dd9",
+      "type": "pawn",
+      "label": "Florence & Co.",
+      "name": "",
+      "flags": ""
+    },
+    {
+      "id": "0x21d99007",
+      "type": "pawn",
+      "label": "Hamlet Pawn",
+      "name": "pawn_tw2_24_sg11420",
+      "flags": ""
+    },
+    {
+      "id": "0xe88ce2b2",
+      "type": "pawn",
+      "label": "Joyeria Empeños",
+      "name": "pawn_ss_67_sg11345",
+      "flags": ""
+    },
+    {
+      "id": "0x77f44c32",
+      "type": "pawn",
+      "label": "Pawn City",
+      "name": "pawn_ss_31_sg11310",
+      "flags": ""
+    },
+    {
+      "id": "0x3f25767f",
+      "type": "pawn",
+      "label": "Pawn Stash",
+      "name": "pawn_sn_08_sg11240",
+      "flags": ""
+    },
+    {
+      "id": "0x20d8b5db",
+      "type": "pawn",
+      "label": "Timeless Peculiars",
+      "name": "pawn_tw7_19_sg11491",
+      "flags": ""
+    },
+    {
+      "id": "0xffe1c6ce",
+      "type": "pawn",
+      "label": "Vice City Pawn",
+      "name": "pawn_nm_19_sg11134",
+      "flags": ""
+    },
+    {
+      "id": "0x4d08abbc",
+      "type": "pawn",
+      "label": "White Sand Jewelry Pawn",
+      "name": "pawn_sn_27_sg11265",
+      "flags": ""
+    },
+    {
+      "id": "0xb0246bc1",
+      "type": "payday",
+      "label": "Cash Flow",
+      "name": "loan_tw10_05e_sg10566",
+      "flags": ""
+    },
+    {
+      "id": "0xd5b94534",
+      "type": "payday",
+      "label": "Payday Loans Store - Little Cuba",
+      "name": "loan_ss_10_sg11289",
+      "flags": ""
+    },
+    {
+      "id": "0xedde6d45",
+      "type": "payday",
+      "label": "Payday Loans Store - Rockridge",
+      "name": "loan_sn_29_sg11266",
+      "flags": ""
+    },
+    {
+      "id": "0xbf67d280",
+      "type": "payday",
+      "label": "Payday Loans Store - Southside",
+      "name": "loan_ss_60_sg11340",
+      "flags": ""
+    },
+    {
+      "id": "0x0f8eecb0",
+      "type": "payday",
+      "label": "Payline Loans 247",
+      "name": "",
+      "flags": ""
+    },
+    {
+      "id": "0xf81da5ed",
+      "type": "payday",
+      "label": "Quick Buck - Hamlet",
+      "name": "loan_tw2_24_sg11419",
+      "flags": ""
+    },
+    {
+      "id": "0xc3119f9e",
+      "type": "payday",
+      "label": "Quick Buck - La Perle",
+      "name": "loan_sn_08_sg11241",
+      "flags": ""
+    },
+    {
+      "id": "0xa1eac464",
+      "type": "shorefront",
+      "label": "ShoreFront - Ambrosia",
+      "name": "bank_tw3_12_sg10616",
+      "flags": "small"
+    },
+    {
+      "id": "0x07b6e194",
+      "type": "shorefront",
+      "label": "ShoreFront - Downtown",
+      "name": "bank_dn_25_sg10867",
+      "flags": "small"
+    },
+    {
+      "id": "0xe5ca5fc6",
+      "type": "shorefront",
+      "label": "ShoreFront - Ocean Beach",
+      "name": "bank_sb_27_sg5522",
+      "flags": "small"
+    },
+    {
+      "id": "0x03aa7058",
+      "type": "shorefront",
+      "label": "ShoreFront - Ocean Beach",
+      "name": "bank_sb_47_sg10615",
+      "flags": "large"
+    },
+    {
+      "id": "0x2b79e9b6",
+      "type": "shorefront",
+      "label": "ShoreFront - Rockridge",
+      "name": "bank_sn_36_sg10609",
+      "flags": "small"
+    },
+    {
+      "id": "0xed362a35",
+      "type": "shorefront",
+      "label": "ShoreFront - Watson Bay",
+      "name": "bank_tw7_12_sg10607",
+      "flags": "small"
+    }
+  ],
+  "gang_operations_and_banks": [
+    {
+      "owner_hash": "0x4162581a",
+      "owner": "bankdruthers",
+      "gang": "",
+      "kind": "bank",
+      "map_name": "Bank (Druthers)",
+      "counts_for_100": false,
+      "hint": "Not a gang operation."
+    },
+    {
+      "owner_hash": "0x56cfd6e2",
+      "owner": "bankfleecavcia",
+      "gang": "",
+      "kind": "bank",
+      "map_name": "Bank (Fleeca VCIA)",
+      "counts_for_100": false,
+      "hint": "Not a gang operation."
+    },
+    {
+      "owner_hash": "0x56e1500e",
+      "owner": "compoundkoltandassociatesdocks",
+      "gang": "koltandassociates",
+      "kind": "compound",
+      "map_name": "Brooks Boatworks",
+      "counts_for_100": true,
+      "hint": "docks in Port Gellhorn"
+    },
+    {
+      "owner_hash": "0xd8e66f3b",
+      "owner": "compoundcriminalnarcoboatrunner",
+      "gang": "criminal",
+      "kind": "compound",
+      "map_name": "Carter Mining Boathouse",
+      "counts_for_100": true,
+      "hint": ""
+    },
+    {
+      "owner_hash": "0x2163727e",
+      "owner": "compoundguardiabrothersstagingpoint",
+      "gang": "guardiabrothers",
+      "kind": "compound",
+      "map_name": "Casa Guardia",
+      "counts_for_100": true,
+      "hint": "run-down building in Little Cuba"
+    },
+    {
+      "owner_hash": "0xc41c3def",
+      "owner": "compoundcriminalcartheftring",
+      "gang": "criminal",
+      "kind": "compound",
+      "map_name": "Chatfield Storage & Logistics",
+      "counts_for_100": true,
+      "hint": ""
+    },
+    {
+      "owner_hash": "0x43cbea22",
+      "owner": "compoundfinalchaptermethfacility",
+      "gang": "finalchapter",
+      "kind": "compound",
+      "map_name": "Farm Fix Meth Lab",
+      "counts_for_100": true,
+      "hint": "rural meth facility near Bellville"
+    },
+    {
+      "owner_hash": "0x2e7a0f25",
+      "owner": "compoundkingfishersfishingshacks",
+      "gang": "kingfishers",
+      "kind": "compound",
+      "map_name": "Fishing Shacks",
+      "counts_for_100": true,
+      "hint": "island shacks receiving cocaine by seaplane"
+    },
+    {
+      "owner_hash": "0x9571600d",
+      "owner": "compoundfinalchaptercarwash",
+      "gang": "finalchapter",
+      "kind": "compound",
+      "map_name": "Hog Stars Garage",
+      "counts_for_100": true,
+      "hint": "Hog Stars garage behind Big Joe's Car Wash, Ambrosia"
+    },
+    {
+      "owner_hash": "0x4f0275f5",
+      "owner": "compoundpttyillegalgoodsstore",
+      "gang": "ptty",
+      "kind": "compound",
+      "map_name": "Illegal Goods Store",
+      "counts_for_100": false,
+      "hint": "Not one of the 39: Ultimate Edition bonus, not needed for 100%."
+    },
+    {
+      "owner_hash": "0x4b3cabc3",
+      "owner": "compoundcriminalindustrialweedgrow",
+      "gang": "criminal",
+      "kind": "compound",
+      "map_name": "Industrial Weed Grow",
+      "counts_for_100": true,
+      "hint": "factory in North Mariana County"
+    },
+    {
+      "owner_hash": "0x7bdf2ca6",
+      "owner": "compoundfinalchapterclubhouse",
+      "gang": "finalchapter",
+      "kind": "compound",
+      "map_name": "Irons Building Supply",
+      "counts_for_100": true,
+      "hint": "large compound beyond a vehicle graveyard"
+    },
+    {
+      "owner_hash": "0x0199cf00",
+      "owner": "compoundsan4sanimportgarage",
+      "gang": "san4san",
+      "kind": "compound",
+      "map_name": "JanJak's Garage",
+      "counts_for_100": true,
+      "hint": "old auto body shop in La Perle"
+    },
+    {
+      "owner_hash": "0x3953cce8",
+      "owner": "compoundkoltworkvangarage",
+      "gang": "koltandassociates",
+      "kind": "compound",
+      "map_name": "June Warehouse",
+      "counts_for_100": true,
+      "hint": "June Warehouse, where the pill vans are kept (Port Gellhorn)"
+    },
+    {
+      "owner_hash": "0xcbc14f15",
+      "owner": "compoundpttyabandonedcommunitycenter",
+      "gang": "ptty",
+      "kind": "compound",
+      "map_name": "Kamar Devon Community Center",
+      "counts_for_100": true,
+      "hint": "Kamar Devon community center, Southside"
+    },
+    {
+      "owner_hash": "0x0cd52291",
+      "owner": "compoundkingfishersstilthouse",
+      "gang": "kingfishers",
+      "kind": "compound",
+      "map_name": "Kingfishers Stilt House",
+      "counts_for_100": false,
+      "hint": "Not one of the 39: no description in the game text, probably cut."
+    },
+    {
+      "owner_hash": "0xab25ee93",
+      "owner": "compoundkoltbowlingalley",
+      "gang": "koltandassociates",
+      "kind": "compound",
+      "map_name": "Kingpin Bowling",
+      "counts_for_100": true,
+      "hint": "abandoned Kingpin Bowling alley"
+    },
+    {
+      "owner_hash": "0xd07a0139",
+      "owner": "compoundkoltabandonedhotel",
+      "gang": "koltandassociates",
+      "kind": "compound",
+      "map_name": "La Cascara Motel",
+      "counts_for_100": true,
+      "hint": "derelict hotel in Port Gellhorn"
+    },
+    {
+      "owner_hash": "0x67370147",
+      "owner": "compoundsan4sandrughouse",
+      "gang": "san4san",
+      "kind": "compound",
+      "map_name": "La Perle Trap House",
+      "counts_for_100": true,
+      "hint": "house in La Perle"
+    },
+    {
+      "owner_hash": "0x5fe3c3ea",
+      "owner": "compoundcriminalweaponsexport",
+      "gang": "criminal",
+      "kind": "compound",
+      "map_name": "Leonida Carrier Warehouse",
+      "counts_for_100": true,
+      "hint": "secure storage compound in Balsero"
+    },
+    {
+      "owner_hash": "0x8e304ce4",
+      "owner": "compoundm7junkyard",
+      "gang": "m7",
+      "kind": "compound",
+      "map_name": "M7 Compound",
+      "counts_for_100": true,
+      "hint": "Nova Auto junkyard on the edge of Hamlet"
+    },
+    {
+      "owner_hash": "0x0043448f",
+      "owner": "compoundkingfishersseedymotel",
+      "gang": "kingfishers",
+      "kind": "compound",
+      "map_name": "Manatee Motel",
+      "counts_for_100": true,
+      "hint": "dilapidated motel on the edge of the wildlife preserve (Pelican Valley)"
+    },
+    {
+      "owner_hash": "0xc6168629",
+      "owner": "compoundcriminalgraffitilab",
+      "gang": "criminal",
+      "kind": "compound",
+      "map_name": "Mill Station Radar Base",
+      "counts_for_100": true,
+      "hint": ""
+    },
+    {
+      "owner_hash": "0x865ff13b",
+      "owner": "compoundcriminalecstasygarage",
+      "gang": "criminal",
+      "kind": "compound",
+      "map_name": "Ocean Beach Lab",
+      "counts_for_100": true,
+      "hint": "ecstasy lab behind a garage door in Ocean Beach"
+    },
+    {
+      "owner_hash": "0xdfbba237",
+      "owner": "compoundlapolillanegrafishwarehouse",
+      "gang": "lapolillanegra",
+      "kind": "compound",
+      "map_name": "Palmer Fishing Warehouse",
+      "counts_for_100": true,
+      "hint": ""
+    },
+    {
+      "owner_hash": "0x0c5eab74",
+      "owner": "compoundsan4santowerblock",
+      "gang": "san4san",
+      "kind": "compound",
+      "map_name": "Parlor Apartments",
+      "counts_for_100": true,
+      "hint": "apartment complex in Rockridge"
+    },
+    {
+      "owner_hash": "0xae6567c4",
+      "owner": "compoundguardiabrothersdistributioncenter",
+      "gang": "guardiabrothers",
+      "kind": "compound",
+      "map_name": "Saber Shipping Facility",
+      "counts_for_100": true,
+      "hint": "Saber Shipping yard / industrial facility in Balsero"
+    },
+    {
+      "owner_hash": "0xf7cab3c1",
+      "owner": "compoundguardiabrothersboatyard",
+      "gang": "guardiabrothers",
+      "kind": "compound",
+      "map_name": "Saber Shipping Yard",
+      "counts_for_100": true,
+      "hint": "boatyard on Northbrook Drive, Little Cuba"
+    },
+    {
+      "owner_hash": "0x28173bc2",
+      "owner": "compoundcriminalvehiclechopshop",
+      "gang": "criminal",
+      "kind": "compound",
+      "map_name": "Slator Towing Inc",
+      "counts_for_100": true,
+      "hint": "chop shop in a towing lot in Salton"
+    },
+    {
+      "owner_hash": "0xae66d898",
+      "owner": "compoundsan4sanrecordingstudio",
+      "gang": "san4san",
+      "kind": "compound",
+      "map_name": "Sound4Sound Studio",
+      "counts_for_100": true,
+      "hint": "run-down recording studio in Stockyard"
+    },
+    {
+      "owner_hash": "0x889f3695",
+      "owner": "compoundpttyhouselockup",
+      "gang": "ptty",
+      "kind": "compound",
+      "map_name": "Southside Trap House",
+      "counts_for_100": true,
+      "hint": ""
+    },
+    {
+      "owner_hash": "0x4a01380e",
+      "owner": "compoundkoltstashhouse",
+      "gang": "koltandassociates",
+      "kind": "compound",
+      "map_name": "Stash House",
+      "counts_for_100": true,
+      "hint": "small house in Port Gellhorn"
+    },
+    {
+      "owner_hash": "0x96c8a5c5",
+      "owner": "compoundkingfishersbreedingcamp",
+      "gang": "kingfishers",
+      "kind": "compound",
+      "map_name": "Sunrise RV Park",
+      "counts_for_100": true,
+      "hint": "lakeside RV park (Sunrise RV Park) on Cottonmouth Lake"
+    },
+    {
+      "owner_hash": "0xe6902700",
+      "owner": "e6902700",
+      "gang": "",
+      "kind": "compound",
+      "map_name": "Unnamed location",
+      "counts_for_100": false,
+      "hint": "Not one of the 39: no name in the game text."
+    },
+    {
+      "owner_hash": "0x4058221e",
+      "owner": "compoundcriminaldrugkingpin",
+      "gang": "criminal",
+      "kind": "compound",
+      "map_name": "Vespucci Mansion",
+      "counts_for_100": true,
+      "hint": ""
+    },
+    {
+      "owner_hash": "0xe1be0096",
+      "owner": "compoundcriminalmushroomgrow",
+      "gang": "criminal",
+      "kind": "compound",
+      "map_name": "Walker Farm",
+      "counts_for_100": true,
+      "hint": "remote farm in Frogswater"
+    },
+    {
+      "owner_hash": "0x70e97b95",
+      "owner": "compoundlapolillanegrasafehouse",
+      "gang": "lapolillanegra",
+      "kind": "compound",
+      "map_name": "Watson Bay Safehouse",
+      "counts_for_100": true,
+      "hint": "secluded, heavily fortified compound"
+    },
+    {
+      "owner_hash": "0x2c2805fa",
+      "owner": "compoundm7weedgrow",
+      "gang": "m7",
+      "kind": "compound",
+      "map_name": "Weed Grow",
+      "counts_for_100": true,
+      "hint": "hydroponic tents in the woods outside Millport"
+    },
+    {
+      "owner_hash": "0x7fc09fac",
+      "owner": "frontcriminalbarbershopdrugs",
+      "gang": "criminal",
+      "kind": "front",
+      "map_name": "Backroom Weed Front",
+      "counts_for_100": true,
+      "hint": "the game text has a \"Barbershop Weed Front\""
+    },
+    {
+      "owner_hash": "0x06f093e8",
+      "owner": "frontfinalchapterbikerbar",
+      "gang": "finalchapter",
+      "kind": "front",
+      "map_name": "Biker Hideout",
+      "counts_for_100": true,
+      "hint": "biker bar near Ambrosia / Lake Leonida"
+    },
+    {
+      "owner_hash": "0xfb08eb6e",
+      "owner": "frontcriminalcigarimport",
+      "gang": "criminal",
+      "kind": "front",
+      "map_name": "Cigar Import Front",
+      "counts_for_100": true,
+      "hint": "back room of a liquor store in La Perle"
+    },
+    {
+      "owner_hash": "0xca5c31e9",
+      "owner": "frontcriminalexoticanimals",
+      "gang": "criminal",
+      "kind": "front",
+      "map_name": "Exotic Animals Front",
+      "counts_for_100": true,
+      "hint": "liquor store in Key Lento"
+    },
+    {
+      "owner_hash": "0xaac2bafb",
+      "owner": "frontcriminalgasstationmeth",
+      "gang": "criminal",
+      "kind": "front",
+      "map_name": "Gas Station Meth Front",
+      "counts_for_100": true,
+      "hint": "gas station in Emerald Springs"
+    },
+    {
+      "owner_hash": "0x8d415898",
+      "owner": "frontsan4sanrareshoes",
+      "gang": "san4san",
+      "kind": "front",
+      "map_name": "Illegal Sneaker Trade",
+      "counts_for_100": true,
+      "hint": ""
+    }
+  ]
+}

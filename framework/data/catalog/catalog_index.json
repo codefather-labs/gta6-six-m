@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "game_build": "GTA VI 1.0.2.1 (RAGE 9 Scarlett)",
+  "source": "NotHGM/gta6-hash-database + Game/game_scarlett_master.exe binary verification",
+  "catalogs": {
+    "vehicles": {
+      "file": "vehicles.json",
+      "count": 324,
+      "classes": 12
+    },
+    "vehicle_tuning": {
+      "file": "vehicle_tuning.json",
+      "mods": 55,
+      "specs": 12,
+      "colours": 151,
+      "plates": 14
+    },
+    "weapons_and_ammo": {
+      "file": "weapons_and_ammo.json",
+      "weapons": 112,
+      "weapon_specs": 79,
+      "weapon_kits": 170,
+      "weapon_mods": 711,
+      "ammo": 79
+    },
+    "peds_and_animals": {
+      "file": "peds_and_animals.json",
+      "peds": 2714,
+      "animal_peds": 264,
+      "animal_tuning": 211,
+      "characters": 17
+    },
+    "properties_and_businesses": {
+      "file": "properties_and_businesses.json",
+      "properties": 35,
+      "garages": 18,
+      "businesses": 175,
+      "gang_operations_and_banks": 44
+    },
+    "world_areas_and_radio": {
+      "file": "world_areas_and_radio.json",
+      "areas": 199,
+      "zones": 200,
+      "radio_stations": 29
+    },
+    "items_and_pickups": {
+      "file": "items_and_pickups.json",
+      "pickups": 768,
+      "consumables": 38,
+      "tools": 12,
+      "phones": 9,
+      "collectibles": 1012,
+      "garments_count": 4573
+    }
+  },
+  "natives_database_total": 6831
+}
