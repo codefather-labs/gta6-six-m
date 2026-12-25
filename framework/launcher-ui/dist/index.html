@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>6M — Leonida RP Framework Launcher</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="launcher-shell" id="launcher-shell">
+    <!-- Top Window Bar -->
+    <header class="titlebar">
+      <div class="titlebar-brand">6M Client Launcher <span class="badge-con7">CON-7 Client Mode</span></div>
+      <div class="titlebar-controls">
+        <span class="win-btn" title="Minimize">─</span>
+        <span class="win-btn" title="Maximize">□</span>
+        <span class="win-btn" title="Close">×</span>
+      </div>
+    </header>
+
+    <div class="launcher-body">
+      <!-- Left Sidebar -->
+      <aside class="sidebar">
+        <div class="logo-wrap">
+          <div class="logo-6m">6M</div>
+        </div>
+
+        <nav class="nav-list" id="nav-list">
+          <button class="nav-item" data-tab="home" data-action-id="nav.home">
+            <svg viewBox="0 0 24 24" class="nav-ico"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1v-9.5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+            <span>Home</span>
+          </button>
+          <button class="nav-item active" data-tab="servers" data-action-id="nav.servers">
+            <svg viewBox="0 0 24 24" class="nav-ico"><rect x="3" y="4" width="18" height="6" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="3" y="14" width="18" height="6" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="7" cy="7" r="1" fill="currentColor"/><circle cx="7" cy="17" r="1" fill="currentColor"/></svg>
+            <span>Servers</span>
+          </button>
+          <button class="nav-item" data-tab="freeroam" data-action-id="nav.freeroam">
+            <svg viewBox="0 0 24 24" class="nav-ico"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+            <span>Story/Freeroam</span>
+          </button>
+          <button class="nav-item" data-tab="mods" data-action-id="nav.mods">
+            <svg viewBox="0 0 24 24" class="nav-ico"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span>Mods &amp; Cache</span>
+          </button>
+          <button class="nav-item" data-tab="settings" data-action-id="nav.settings">
+            <svg viewBox="0 0 24 24" class="nav-ico"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+            <span>Settings</span>
+          </button>
+          <button class="nav-item" data-tab="profile" data-action-id="nav.profile">
+            <svg viewBox="0 0 24 24" class="nav-ico"><circle cx="12" cy="8" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M4 20c1.6-3.8 5-5.5 8-5.5s6.4 1.7 8 5.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+            <span>Profile</span>
+          </button>
+        </nav>
+
+        <button class="profile-pill" data-action-id="nav.profile">
+          <div class="avatar-circle">CL</div>
+          <div class="profile-meta">
+            <div class="profile-name" id="profile-username">codefather-labs</div>
+            <div class="profile-status"><span class="dot-green"></span> Online</div>
+          </div>
+        </button>
+      </aside>
+
+      <!-- Main Workspace -->
+      <main class="main-content">
+        <!-- TAB: SERVERS (Default, 1:1 with concept) -->
+        <section class="tab-panel active" id="panel-servers">
+          <div class="hero-card">
+            <div class="hero-art" aria-hidden="true">
+              <svg viewBox="0 0 900 260" preserveAspectRatio="xMaxYMid slice" class="hero-svg">
+                <defs>
+                  <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0%" stop-color="#141827"/>
+                    <stop offset="45%" stop-color="#3a2352"/>
+                    <stop offset="78%" stop-color="#c44b7a"/>
+                    <stop offset="100%" stop-color="#f79c5b"/>
+                  </linearGradient>
+                  <radialGradient id="sun" cx="55%" cy="62%" r="28%">
+                    <stop offset="0%" stop-color="#ffe082"/>
+                    <stop offset="55%" stop-color="#ff7e67"/>
+                    <stop offset="100%" stop-color="#ff3bb5" stop-opacity="0"/>
+                  </radialGradient>
+                </defs>
+                <rect width="900" height="260" fill="url(#sky)"/>
+                <circle cx="510" cy="175" r="95" fill="url(#sun)"/>
+                <!-- Vice City Skyline -->
+                <g fill="#19162d" opacity="0.92">
+                  <rect x="570" y="105" width="22" height="90"/>
+                  <rect x="602" y="72" width="28" height="123"/>
+                  <rect x="638" y="45" width="34" height="150"/>
+                  <rect x="680" y="88" width="24" height="107"/>
+                  <rect x="712" y="64" width="30" height="131"/>
+                  <rect x="752" y="112" width="26" height="83"/>
+                </g>
+                <!-- Neon building highlights -->
+                <g stroke="#22e3ff" stroke-width="1.5" opacity="0.65">
+                  <line x1="644" y1="58" x2="644" y2="180"/>
+                  <line x1="654" y1="58" x2="654" y2="180"/>
+                  <line x1="720" y1="74" x2="720" y2="180"/>
+                </g>
+                <!-- Ocean reflection -->
+                <rect x="0" y="192" width="900" height="68" fill="#1b1830" opacity="0.88"/>
+                <line x1="430" y1="205" x2="590" y2="205" stroke="#ff9a6c" stroke-width="3" opacity="0.5"/>
+                <line x1="460" y1="220" x2="560" y2="220" stroke="#ff4fa8" stroke-width="2" opacity="0.45"/>
+                <!-- Palm Silhouettes -->
+                <g fill="#11131e">
+                  <path d="M815 260 Q825 170 845 90 L853 92 Q835 170 826 260 Z"/>
+                  <path d="M848 92 Q790 60 755 95 Q805 88 848 92 Z"/>
+                  <path d="M848 92 Q810 35 775 48 Q820 62 848 92 Z"/>
+                  <path d="M848 92 Q875 38 905 60 Q875 68 848 92 Z"/>
+                  <path d="M848 92 Q895 75 915 112 Q880 98 848 92 Z"/>
+                  <path d="M385 260 Q395 190 408 125 L414 127 Q403 190 394 260 Z"/>
+                  <path d="M410 126 Q360 100 330 130 Q375 124 410 126 Z"/>
+                  <path d="M410 126 Q455 102 480 132 Q442 124 410 126 Z"/>
+                </g>
+              </svg>
+            </div>
+            <div class="hero-content">
+              <h1 class="hero-title">6M — Leonida RP Framework</h1>
+              <p class="hero-subtitle">Next-Gen Multiplayer Roleplay Client</p>
+              <div class="hero-actions">
+                <button class="btn-play" id="btn-hero-play" data-action-id="hero.play">
+                  PLAY / LAUNCH VIA VODKA
+                </button>
+                <div class="url-box">
+                  <input id="quick-connect-input" class="url-input" value="ws://127.0.0.1:7777" aria-label="Server WebSocket URL" />
+                  <button class="url-copy-btn" id="btn-copy-url" data-action-id="hero.copy_url" title="Copy / Apply URL">
+                    <svg viewBox="0 0 24 24" width="16" height="16"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card browser-card">
+            <div class="card-header-row">
+              <div>
+                <h2 class="card-title">SERVER BROWSER</h2>
+                <p class="card-subtitle">Browse active public and community servers</p>
+              </div>
+              <div class="browser-tools">
+                <input id="server-search" class="search-input" placeholder="Search servers or tags..." />
+                <button class="btn-ghost" data-action-id="server.refresh">Refresh</button>
+              </div>
+            </div>
+
+            <div class="server-table-wrap">
+              <table class="server-table">
+                <thead>
+                  <tr>
+                    <th>Server Name</th>
+                    <th>Tags</th>
+                    <th>Players</th>
+                    <th>Ping</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="server-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB: HOME -->
+        <section class="tab-panel" id="panel-home">
+          <div class="grid-3">
+            <div class="card stat-card">
+              <div class="stat-label">Connected Server</div>
+              <div class="stat-value" id="home-server-name">Vice Life RP [DEV]</div>
+              <div class="stat-sub" id="home-server-url">ws://127.0.0.1:7777</div>
+            </div>
+            <div class="card stat-card">
+              <div class="stat-label">Verified RAGE 9 Natives</div>
+              <div class="stat-value neon-text" id="home-natives-count">97</div>
+              <div class="stat-sub">GTA VI 1.0.2.1 Scarlett</div>
+            </div>
+            <div class="card stat-card">
+              <div class="stat-label">Security Posture</div>
+              <div class="stat-value">CON-7 Active</div>
+              <div class="stat-sub">Zero client admin privileges</div>
+            </div>
+          </div>
+          <div class="card">
+            <h2 class="card-title">RECENT LAUNCHER &amp; MCP ACTIONS</h2>
+            <div class="log-list" id="action-history-list"></div>
+          </div>
+        </section>
+
+        <!-- TAB: STORY/FREEROAM -->
+        <section class="tab-panel" id="panel-freeroam">
+          <div class="card">
+            <h2 class="card-title">STORY / FREEROAM LAUNCH MODE</h2>
+            <p class="card-subtitle">CON-4 keeps Leonida ambient NPCs, traffic, aircraft, wildlife &amp; police alive while suppressing single-player story missions.</p>
+            <div class="mode-grid">
+              <button class="mode-card" id="mode-mp" data-action-id="freeroam.set_mode" data-mode="multiplayer_freeroam">
+                <div class="mode-title">Multiplayer Freeroam</div>
+                <div class="mode-desc">Connects to SIXM server, spawns at Spawn Point #1 (-2338.4, -5543.0, 2.9), story missions suppressed.</div>
+              </button>
+              <button class="mode-card" id="mode-sandbox" data-action-id="freeroam.set_mode" data-mode="local_sandbox">
+                <div class="mode-title">Local Sandbox</div>
+                <div class="mode-desc">Offline freeroam preview with local telemetry and safe read-only catalog inspection.</div>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB: MODS & CACHE -->
+        <section class="tab-panel" id="panel-mods">
+          <div class="card">
+            <div class="card-header-row">
+              <div>
+                <h2 class="card-title">ADAPTER &amp; LOCAL CACHE</h2>
+                <p class="card-subtitle">Read-only staging verification (original Game/ &amp; VodkaLauncher/ untouched per CON-2)</p>
+              </div>
+              <div class="btn-row">
+                <button class="btn-outline" data-action-id="mods.restage_asi">Re-Stage ASI</button>
+                <button class="btn-ghost" data-action-id="mods.clear_cache">Clear Cache</button>
+              </div>
+            </div>
+            <div class="kv-grid">
+              <div class="kv-item"><span>Adapter File</span><strong id="mods-adapter-status">sixm_adapter_vodka.asi Verified</strong></div>
+              <div class="kv-item"><span>SHA-256</span><code id="mods-sha256">loading...</code></div>
+              <div class="kv-item"><span>Catalog Assets</span><strong id="mods-catalog-summary">324 Vehicles · 711 Weapon Mods · 4,573 Apparel</strong></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB: SETTINGS -->
+        <section class="tab-panel" id="panel-settings">
+          <div class="card">
+            <h2 class="card-title">LAUNCHER SETTINGS</h2>
+            <p class="card-subtitle">Configure runner variant, adapter driver mode, and direct launch preferences</p>
+            <div class="form-grid">
+              <label class="form-field">
+                <span>Runner Variant</span>
+                <select id="set-runner">
+                  <option value="vodka">VODKA (Standard / NVIDIA / Intel)</option>
+                  <option value="vodka_rdna">VODKA RDNA (AMD GPU)</option>
+                </select>
+              </label>
+              <label class="form-field">
+                <span>Adapter Driver Mode</span>
+                <select id="set-driver">
+                  <option value="auto">Auto (Direct Scarlett AOB)</option>
+                  <option value="direct">Direct Scarlett Detour</option>
+                  <option value="vise">VISE Plugin ABI</option>
+                  <option value="fallback">Diagnostic Fallback</option>
+                </select>
+              </label>
+              <label class="form-check">
+                <input type="checkbox" id="set-autostart" checked />
+                <span>Direct Launch: Auto-Start client connection</span>
+              </label>
+            </div>
+            <div class="btn-row" style="margin-top: 16px;">
+              <button class="btn-outline" id="btn-save-settings" data-action-id="settings.save">Save Settings</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB: PROFILE & PHONE -->
+        <section class="tab-panel" id="panel-profile">
+          <div class="grid-2">
+            <div class="card">
+              <h2 class="card-title">PLAYER PROFILE &amp; ASSETS</h2>
+              <p class="card-subtitle">Read-only player ownership synced from server</p>
+              <div class="kv-grid" id="profile-assets-box">
+                <div class="kv-item"><span>Username</span><strong>codefather-labs</strong></div>
+                <div class="kv-item"><span>Owned Assets</span><strong id="profile-assets-summary">Loading...</strong></div>
+              </div>
+            </div>
+            <div class="card">
+              <h2 class="card-title">SIXM MOBILE PHONE</h2>
+              <p class="card-subtitle">Contacts &amp; SMS Inbox (`/api/phone/*`)</p>
+              <div class="phone-form">
+                <input id="phone-sms-text" class="search-input" placeholder="Type SMS message..." value="Hello from 6M Launcher!" />
+                <button class="btn-outline" id="btn-send-sms" data-action-id="phone.send_sms">Send SMS</button>
+                <button class="btn-ghost" id="btn-add-contact" data-action-id="phone.add_contact">+ Contact</button>
+              </div>
+              <div class="log-list" id="phone-sms-list"></div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- Bottom Status Bar -->
+    <footer class="statusbar">
+      <div class="status-left">
+        <span class="dot-green"></span>
+        <span id="status-runner">Runner: VODKA Ready (Scarlett 1.0.2.1)</span>
+        <span class="sep">|</span>
+        <span id="status-adapter">Adapter: sixm_adapter_vodka.asi Verified</span>
+        <span class="sep">|</span>
+        <span id="status-launch">Direct Launch: Auto-Start</span>
+      </div>
+      <div class="status-toast" id="status-toast"></div>
+    </footer>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

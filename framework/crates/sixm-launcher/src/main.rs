@@ -1,8 +1,8 @@
 use sixm_adapter_mock::bot::{spawn_bot_swarm, BotSwarmConfig};
 use rp_domain::{RpDomainService, SqliteStorage};
 use sixm_launcher::{
-    build_launch_plan, detect_vodka_install, spawn_nui_host, stage_asi_adapter, NuiHostConfig,
-    RunnerVariant,
+    build_launch_plan, detect_vodka_install, spawn_launcher_ui_server, spawn_nui_host,
+    stage_asi_adapter, LauncherUiConfig, NuiHostConfig, RunnerVariant,
 };
 use sixm_server::{spawn_server, RpServerState, ServerConfig};
 use std::path::PathBuf;
@@ -20,6 +20,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let args: Vec<String> = std::env::args().collect();
     let dev_slice = args.iter().any(|a| a == "--dev-slice");
+    let ui_only = args.iter().any(|a| a == "--ui-only");
     let launch_vodka = args.iter().any(|a| a == "--launch-vodka");
     let use_rdna = args.iter().any(|a| a == "--rdna");
     let sync_mode_arg = args
@@ -38,6 +39,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let nui_dist_dir = PathBuf::from(
         std::env::var("RP_NUI_DIST").unwrap_or_else(|_| "nui-ui/dist".into()),
     );
+    let launcher_ui_dist_dir = PathBuf::from(
+        std::env::var("SIXM_LAUNCHER_UI_DIST").unwrap_or_else(|_| {
+            game_root
+                .join("framework/launcher-ui/dist")
+                .to_string_lossy()
+                .into_owned()
+        }),
+    );
+
+    if ui_only {
+        let server_http = std::env::var("SIXM_SERVER_HTTP_URL")
+            .unwrap_or_else(|_| "http://127.0.0.1:7777".into());
+        let server_ws = std::env::var("SIXM_SERVER_WS_URL")
+            .unwrap_or_else(|_| "ws://127.0.0.1:7777/ws".into());
+        let bind_addr = std::env::var("SIXM_LAUNCHER_UI_BIND")
+            .unwrap_or_else(|_| "127.0.0.1:7795".into());
+        let ui = spawn_launcher_ui_server(LauncherUiConfig {
+            bind_addr,
+            ui_dist_dir: launcher_ui_dist_dir,
+            game_root: game_root.clone(),
+            default_server_ws_url: server_ws,
+            default_server_http_url: server_http,
+        })
+        .await?;
+        info!(launcher_ui_url = %format!("http://{}/", ui.addr), "SIXM Client Launcher UI ready (CON-7 pure client mode)");
+        tokio::signal::ctrl_c().await?;
+        ui.shutdown();
+        return Ok(());
+    }
 
     if dev_slice {
         info!("Starting SixM Vertical Slice #1 (sixm-server + 3 sixm-bots + NUI host + VODKA staging)");
@@ -85,6 +115,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .await?;
         info!(nui_url = %format!("http://{}/", host.addr), "SixM NUI overlay host ready");
+
+        let _launcher_ui = spawn_launcher_ui_server(LauncherUiConfig {
+            bind_addr: std::env::var("SIXM_LAUNCHER_UI_BIND")
+                .unwrap_or_else(|_| "127.0.0.1:7795".into()),
+            ui_dist_dir: launcher_ui_dist_dir,
+            game_root: game_root.clone(),
+            default_server_ws_url: ws_url.clone(),
+            default_server_http_url: format!("http://{}", server.addr),
+        })
+        .await?;
+        info!(launcher_ui_url = %format!("http://{}/", _launcher_ui.addr), "SixM Client Launcher UI & MCP API ready");
 
         let asi_src = game_root
             .join("framework")

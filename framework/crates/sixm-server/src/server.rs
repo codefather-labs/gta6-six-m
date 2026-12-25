@@ -5,10 +5,11 @@ use crate::events::{EventBus, EventContext, EventsSnapshotResponse};
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        Path as AxumPath, Query, State,
+        Path as AxumPath, Query, Request, State,
     },
-    http::StatusCode,
-    response::IntoResponse,
+    http::{header::AUTHORIZATION, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -2267,25 +2268,47 @@ async fn handle_ws_connection<S: StoragePort + 'static>(
     }
 }
 
+/// CON-7 Middleware: protects all `/api/admin/*` routes strictly on the server side.
+async fn require_admin_bearer<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    match (&state.config.admin_token, state.config.require_admin_auth) {
+        (Some(expected), _) => {
+            let provided = req
+                .headers()
+                .get(AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.strip_prefix("Bearer "))
+                .unwrap_or("");
+            if provided == expected.as_str() {
+                next.run(req).await
+            } else {
+                (
+                    StatusCode::UNAUTHORIZED,
+                    Json(serde_json::json!({
+                        "ok": false,
+                        "error": "CON-7: unauthorized admin request (missing or invalid Bearer token)"
+                    })),
+                )
+                    .into_response()
+            }
+        }
+        (None, true) => (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "CON-7: server admin API disabled because SIXM_ADMIN_TOKEN is not configured"
+            })),
+        )
+            .into_response(),
+        (None, false) => next.run(req).await,
+    }
+}
+
 pub fn build_router<S: StoragePort + 'static>(state: Arc<RpServerState<S>>) -> Router {
-    let mut app = Router::new()
-        .route("/health", get(handle_health))
-        .route("/api/status", get(handle_status::<S>))
-        .route("/api/world", get(handle_world::<S>))
-        .route("/api/player", get(handle_player::<S>))
-        .route("/api/player/assets", get(handle_player_assets::<S>))
-        .route("/api/entities", get(handle_entities::<S>))
-        .route("/api/events", get(handle_events::<S>))
-        .route("/api/events/catalog", get(handle_events_catalog))
-        .route("/api/catalog/vehicles", get(handle_catalog_vehicles::<S>))
-        .route("/api/catalog/vehicles/{model}/tuning", get(handle_catalog_vehicle_tuning::<S>))
-        .route("/api/catalog/weapons", get(handle_catalog_weapons::<S>))
-        .route("/api/catalog/weapons/{weapon}/mods", get(handle_catalog_weapon_mods::<S>))
-        .route("/api/catalog/apparel", get(handle_catalog_apparel::<S>))
-        .route("/api/catalog/businesses", get(handle_catalog_businesses::<S>))
-        .route("/api/catalog/properties", get(handle_catalog_properties::<S>))
-        .route("/api/catalog/missions", get(handle_catalog_missions::<S>))
-        .route("/api/sessions", get(handle_sessions::<S>))
+    let admin_router = Router::new()
         .route("/api/admin/catalog", get(handle_admin_catalog))
         .route("/api/admin/teleport", post(handle_admin_teleport::<S>))
         .route("/api/admin/health", post(handle_admin_health::<S>))
@@ -2309,10 +2332,35 @@ pub fn build_router<S: StoragePort + 'static>(state: Arc<RpServerState<S>>) -> R
         .route("/api/admin/scripts/terminate", post(handle_admin_scripts_terminate::<S>))
         .route("/api/admin/blips/type", post(handle_admin_blips_type::<S>))
         .route("/api/admin/phone/state", post(handle_admin_phone_state::<S>))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_admin_bearer::<S>,
+        ))
+        .with_state(state.clone());
+
+    let mut app = Router::new()
+        .route("/health", get(handle_health))
+        .route("/api/status", get(handle_status::<S>))
+        .route("/api/world", get(handle_world::<S>))
+        .route("/api/player", get(handle_player::<S>))
+        .route("/api/player/assets", get(handle_player_assets::<S>))
+        .route("/api/entities", get(handle_entities::<S>))
+        .route("/api/events", get(handle_events::<S>))
+        .route("/api/events/catalog", get(handle_events_catalog))
+        .route("/api/catalog/vehicles", get(handle_catalog_vehicles::<S>))
+        .route("/api/catalog/vehicles/{model}/tuning", get(handle_catalog_vehicle_tuning::<S>))
+        .route("/api/catalog/weapons", get(handle_catalog_weapons::<S>))
+        .route("/api/catalog/weapons/{weapon}/mods", get(handle_catalog_weapon_mods::<S>))
+        .route("/api/catalog/apparel", get(handle_catalog_apparel::<S>))
+        .route("/api/catalog/businesses", get(handle_catalog_businesses::<S>))
+        .route("/api/catalog/properties", get(handle_catalog_properties::<S>))
+        .route("/api/catalog/missions", get(handle_catalog_missions::<S>))
+        .route("/api/sessions", get(handle_sessions::<S>))
         .route("/api/phone/contacts", get(handle_phone_contacts_list::<S>).post(handle_phone_contacts_add::<S>))
         .route("/api/phone/sms", get(handle_phone_sms_list::<S>).post(handle_phone_sms_send::<S>))
         .route("/ws", get(handle_ws_upgrade::<S>))
-        .with_state(state.clone());
+        .with_state(state.clone())
+        .merge(admin_router);
 
     // Strictly gate `/debug/*` routes to `MULTITOOL_DEBUG_MODE=1` (never mounted in production).
     if state.debug_gate.is_enabled() {

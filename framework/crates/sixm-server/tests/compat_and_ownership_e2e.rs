@@ -290,3 +290,55 @@ async fn server_catalog_validation_and_ownership_e2e_with_callbacks() {
 
     running.shutdown();
 }
+
+#[tokio::test]
+async fn con7_server_admin_bearer_auth_enforced_with_callback() {
+    let storage = Arc::new(SqliteStorage::open_in_memory().unwrap());
+    let domain = Arc::new(RpDomainService::new(storage, 100.0));
+    let mut cfg = ServerConfig::default();
+    cfg.bind_addr = "127.0.0.1:0".into();
+    cfg.admin_token = Some("sixm-prod-secret-token".into());
+    cfg.require_admin_auth = true;
+    let state = RpServerState::new(cfg, domain);
+    let running = spawn_server(state).await.expect("spawn server");
+    let base = format!("http://{}", running.addr);
+    let http = reqwest::Client::new();
+
+    // Public player route stays accessible without token
+    let pub_status = http.get(format!("{base}/api/status")).send().await.unwrap();
+    assert_eq!(pub_status.status(), reqwest::StatusCode::OK);
+
+    // Admin route WITHOUT token -> 401 Unauthorized
+    let no_auth = http
+        .get(format!("{base}/api/admin/catalog"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_auth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // Admin route WITH wrong token -> 401 Unauthorized
+    let bad_auth = http
+        .get(format!("{base}/api/admin/catalog"))
+        .header("Authorization", "Bearer wrong-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_auth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // Admin route WITH valid Bearer token -> 200 OK
+    let ok_auth = http
+        .get(format!("{base}/api/admin/catalog"))
+        .header("Authorization", "Bearer sixm-prod-secret-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_auth.status(), reqwest::StatusCode::OK);
+
+    maybe_emit_debug_callback(
+        "sixm-con7-security",
+        "CON-7 Server-Only Admin Security Boundary verified: public /api/status=200, unauthenticated /api/admin/catalog=401, wrong Bearer=401, valid Bearer=200",
+    )
+    .await;
+
+    running.shutdown();
+}

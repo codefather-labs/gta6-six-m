@@ -42,6 +42,10 @@ pub struct ServerConfig {
     pub debug_token: String,
     /// Optional harness callback URL for debug notifications.
     pub callback_url: Option<String>,
+    /// CON-7: Server-only Bearer token guarding all `/api/admin/*` routes (`SIXM_ADMIN_TOKEN`).
+    pub admin_token: Option<String>,
+    /// CON-7: When true, `/api/admin/*` refuses requests unless `admin_token` is set & matched.
+    pub require_admin_auth: bool,
 }
 
 impl Default for ServerConfig {
@@ -64,6 +68,8 @@ impl Default for ServerConfig {
             step_debug: false,
             debug_token: "dev-debug-token".into(),
             callback_url: None,
+            admin_token: None,
+            require_admin_auth: false,
         }
     }
 }
@@ -145,6 +151,12 @@ impl ServerConfig {
                 }
             }
         }
+        // CON-7: Production server requires SIXM_ADMIN_TOKEN unless SIXM_DEV_NO_ADMIN_AUTH=1
+        cfg.admin_token = std::env::var("SIXM_ADMIN_TOKEN")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        cfg.require_admin_auth =
+            std::env::var("SIXM_DEV_NO_ADMIN_AUTH").unwrap_or_default() != "1";
         cfg
     }
 }

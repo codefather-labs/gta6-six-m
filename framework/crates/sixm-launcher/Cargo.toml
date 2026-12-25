@@ -14,6 +14,8 @@ sixm-server = { path = "../sixm-server" }
 sixm-adapter-mock = { path = "../sixm-adapter-mock" }
 tokio.workspace = true
 axum.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
@@ -21,5 +23,4 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 sixm-client-core.workspace = true
-reqwest.workspace = true
 uuid.workspace = true

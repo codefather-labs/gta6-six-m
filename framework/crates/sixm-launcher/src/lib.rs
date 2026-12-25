@@ -1,6 +1,12 @@
+pub mod launcher_api;
 pub mod nui_host;
 pub mod vodka;
 
+pub use launcher_api::{
+    build_launcher_router, launcher_button_manifest, spawn_launcher_ui_server,
+    LauncherActionRequest, LauncherActionResponse, LauncherButtonSpec, LauncherRuntimeState,
+    LauncherUiConfig, LauncherUiState, RunningLauncherUi,
+};
 pub use nui_host::{spawn_nui_host, LauncherConfigResponse, NuiHostConfig, RunningNuiHost};
 pub use vodka::{
     build_launch_plan, detect_vodka_install, sha256_hex, stage_asi_adapter, DetectedInstall,
