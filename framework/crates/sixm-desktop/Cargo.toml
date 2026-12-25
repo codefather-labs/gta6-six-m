@@ -1,0 +1,21 @@
+[package]
+name = "sixm-desktop"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "sixm-desktop"
+path = "src/main.rs"
+
+[dependencies]
+sixm-launcher = { path = "../sixm-launcher" }
+tokio.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tao = "0.32"
+wry = "0.50"
+
+[dev-dependencies]
+reqwest.workspace = true
+uuid.workspace = true

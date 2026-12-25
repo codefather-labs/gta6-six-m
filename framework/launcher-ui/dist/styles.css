@@ -18,25 +18,20 @@
 
 body {
   font-family: 'Segoe UI', Inter, system-ui, -apple-system, sans-serif;
-  background: radial-gradient(circle at 20% 0%, #171e31 0%, var(--bg-deep) 65%);
+  background: #0b0e16;
   color: var(--text-main);
   min-height: 100vh;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 18px;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
 }
 
 .launcher-shell {
-  width: min(1240px, 100%);
-  min-height: 700px;
+  width: 100vw;
+  height: 100vh;
   background: var(--bg-shell);
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  overflow: hidden;
   display: flex;
   flex-direction: column;
-  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.03);
 }
 
 .titlebar {
