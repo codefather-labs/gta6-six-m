@@ -223,3 +223,61 @@ async fn admin_action_loopback_with_callback() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn compat_spawn_and_equip_admin_actions_roundtrip_with_callback() {
+    use sixm_protocol::AdminAction;
+    let actions = vec![
+        AdminAction::SpawnVehicle {
+            model_hash: 0xbb78956a,
+            position: Vec3 {
+                x: -2332.0,
+                y: -5540.0,
+                z: 3.0,
+            },
+            heading: 90.0,
+            mod_kit: Some(0),
+            mod_hashes: vec![0x83dc4aa8, 0x859b862b],
+            primary_colour: Some(12),
+            secondary_colour: Some(0),
+            livery: Some(0),
+            delete_previous: true,
+            probe_id: Some("veh-probe-1".into()),
+        },
+        AdminAction::DeleteSpawnedVehicle,
+        AdminAction::GiveWeaponWithMods {
+            weapon_hash: 0x5dd5e66d,
+            ammo: 180,
+            attachment_hashes: vec![0xaaed2f06, 0xc5495d25],
+            equip_now: true,
+            probe_id: Some("wpn-probe-1".into()),
+        },
+        AdminAction::EquipApparel {
+            item_hashes: vec![0x024729fc, 0x7a223a03],
+            probe_id: Some("apparel-probe-1".into()),
+        },
+    ];
+
+    for action in &actions {
+        let msg = ServerMessage::AdminCommand {
+            target_entity_id: None,
+            action: action.clone(),
+        };
+        let j = encode_frame(&msg, FrameCodec::Json).unwrap();
+        let (_, _, dj): (u16, FrameCodec, ServerMessage) = decode_frame(&j).unwrap();
+        assert_eq!(dj, msg);
+
+        let m = encode_frame(&msg, FrameCodec::MsgPack).unwrap();
+        let (_, _, dm): (u16, FrameCodec, ServerMessage) = decode_frame(&m).unwrap();
+        assert_eq!(dm, msg);
+    }
+
+    maybe_emit_debug_callback(
+        "sixm-compat-proto",
+        &format!(
+            "SixM Compat AdminAction protocol verified: {} spawn/equip variants (SpawnVehicle, DeleteSpawnedVehicle, GiveWeaponWithMods, EquipApparel) round-tripped via JSON & MsgPack",
+            actions.len()
+        ),
+    )
+    .await;
+}

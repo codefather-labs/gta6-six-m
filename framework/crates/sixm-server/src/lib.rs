@@ -1,8 +1,10 @@
+pub mod catalog;
 pub mod config;
 pub mod debug_router;
 pub mod events;
 pub mod server;
 
+pub use catalog::{CatalogRegistry, OwnedAssetRecord, OwnedVehicleRecord, PlayerOwnedAssets, ProbeRecordRequest};
 pub use config::ServerConfig;
 pub use debug_router::{DebugGate, DebugStatus};
 pub use events::{EventBus, EventContext, EventsSnapshotResponse};

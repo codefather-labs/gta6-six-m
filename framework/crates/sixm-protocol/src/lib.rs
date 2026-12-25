@@ -567,6 +567,51 @@ pub enum AdminAction {
         frozen: bool,
     },
     ClearTasks,
+    /// Spawn a vehicle near target coordinates with optional tuning mods, colours, and livery.
+    SpawnVehicle {
+        model_hash: u32,
+        position: Vec3,
+        #[serde(default)]
+        heading: f32,
+        #[serde(default)]
+        mod_kit: Option<i32>,
+        #[serde(default)]
+        mod_hashes: Vec<u32>,
+        #[serde(default)]
+        primary_colour: Option<i32>,
+        #[serde(default)]
+        secondary_colour: Option<i32>,
+        #[serde(default)]
+        livery: Option<i32>,
+        #[serde(default = "default_true")]
+        delete_previous: bool,
+        #[serde(default)]
+        probe_id: Option<String>,
+    },
+    /// Delete the last admin-spawned vehicle.
+    DeleteSpawnedVehicle,
+    /// Give/equip a weapon with optional `weaponmod_*` attachment hashes.
+    GiveWeaponWithMods {
+        weapon_hash: u32,
+        #[serde(default = "default_ammo")]
+        ammo: i32,
+        #[serde(default)]
+        attachment_hashes: Vec<u32>,
+        #[serde(default = "default_true")]
+        equip_now: bool,
+        #[serde(default)]
+        probe_id: Option<String>,
+    },
+    /// Equip one or more `garment_*` / jewelry / accessory item hashes via outfit collection.
+    EquipApparel {
+        item_hashes: Vec<u32>,
+        #[serde(default)]
+        probe_id: Option<String>,
+    },
+}
+
+fn default_ammo() -> i32 {
+    120
 }
 
 fn default_true() -> bool {

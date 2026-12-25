@@ -1,10 +1,11 @@
+use crate::catalog::{parse_hex_u32, CatalogRegistry, OwnedVehicleRecord, ProbeRecordRequest};
 use crate::config::ServerConfig;
 use crate::debug_router::{debug_routes, DebugGate};
 use crate::events::{EventBus, EventContext, EventsSnapshotResponse};
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        Query, State,
+        Path as AxumPath, Query, State,
     },
     http::StatusCode,
     response::IntoResponse,
@@ -52,6 +53,7 @@ pub struct RpServerState<S: StoragePort = SqliteStorage> {
     pub config: ServerConfig,
     pub domain: Arc<RpDomainService<S>>,
     pub events: Arc<EventBus>,
+    pub catalog: Arc<CatalogRegistry>,
     pub sessions: RwLock<HashMap<Uuid, ConnectedSession>>,
     pub tick_counter: AtomicU64,
     pub debug_gate: Arc<DebugGate>,
@@ -82,6 +84,7 @@ impl<S: StoragePort + 'static> RpServerState<S> {
             config,
             domain,
             events: Arc::new(EventBus::new()),
+            catalog: Arc::new(CatalogRegistry::load_default()),
             sessions: RwLock::new(HashMap::new()),
             tick_counter: AtomicU64::new(0),
             debug_gate,
@@ -1445,6 +1448,498 @@ async fn handle_events<S: StoragePort + 'static>(
     Json(snap)
 }
 
+#[derive(Debug, Deserialize)]
+struct CatalogQuery {
+    class: Option<String>,
+    make: Option<String>,
+    category: Option<String>,
+    slot: Option<String>,
+    body_type: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    q: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PlayerAssetsQuery {
+    player: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AdminSpawnVehicleRequest {
+    #[serde(default)]
+    session_id: Option<Uuid>,
+    model: String,
+    #[serde(default)]
+    x: Option<f32>,
+    #[serde(default)]
+    y: Option<f32>,
+    #[serde(default)]
+    z: Option<f32>,
+    #[serde(default)]
+    heading: Option<f32>,
+    #[serde(default)]
+    mod_kit: Option<i32>,
+    #[serde(default)]
+    mod_hashes: Vec<String>,
+    #[serde(default)]
+    primary_colour: Option<i32>,
+    #[serde(default)]
+    secondary_colour: Option<i32>,
+    #[serde(default)]
+    livery: Option<i32>,
+    #[serde(default = "default_true_flag")]
+    delete_previous: bool,
+    #[serde(default)]
+    force_probe: bool,
+    #[serde(default)]
+    probe_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AdminDeleteVehicleRequest {
+    #[serde(default)]
+    session_id: Option<Uuid>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AdminGiveWeaponRequest {
+    #[serde(default)]
+    session_id: Option<Uuid>,
+    weapon: String,
+    #[serde(default = "default_ammo_val")]
+    ammo: i32,
+    #[serde(default)]
+    attachment_hashes: Vec<String>,
+    #[serde(default = "default_true_flag")]
+    equip_now: bool,
+    #[serde(default)]
+    force_probe: bool,
+    #[serde(default)]
+    probe_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AdminEquipApparelRequest {
+    #[serde(default)]
+    session_id: Option<Uuid>,
+    item_hashes: Vec<String>,
+    #[serde(default)]
+    body_type: Option<String>,
+    #[serde(default)]
+    force_probe: bool,
+    #[serde(default)]
+    probe_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AdminAssignAssetRequest {
+    #[serde(default = "default_player_key")]
+    player: String,
+    id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct AdminAssignVehicleRequest {
+    #[serde(default = "default_player_key")]
+    player: String,
+    model: String,
+    #[serde(default)]
+    mod_hashes: Vec<String>,
+    #[serde(default)]
+    primary_colour: Option<i32>,
+    #[serde(default)]
+    secondary_colour: Option<i32>,
+    #[serde(default)]
+    livery: Option<i32>,
+}
+
+fn default_true_flag() -> bool {
+    true
+}
+
+fn default_ammo_val() -> i32 {
+    120
+}
+
+fn default_player_key() -> String {
+    "local_player".into()
+}
+
+fn parse_hash_list(raw: &[String]) -> Result<Vec<u32>, String> {
+    let mut out = Vec::with_capacity(raw.len());
+    for s in raw {
+        let h = parse_hex_u32(s).ok_or_else(|| format!("invalid hex hash: {s}"))?;
+        out.push(h);
+    }
+    Ok(out)
+}
+
+async fn handle_catalog_vehicles<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Query(q): Query<CatalogQuery>,
+) -> Json<serde_json::Value> {
+    Json(state.catalog.list_vehicles(
+        q.class.as_deref(),
+        q.make.as_deref(),
+        q.q.as_deref(),
+        q.limit.unwrap_or(50).min(500),
+    ))
+}
+
+async fn handle_catalog_vehicle_tuning<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    AxumPath(model): AxumPath<String>,
+) -> impl IntoResponse {
+    match state.catalog.get_vehicle_tuning(&model) {
+        Some(v) => (StatusCode::OK, Json(v)),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "ok": false, "error": format!("vehicle not found: {model}") })),
+        ),
+    }
+}
+
+async fn handle_catalog_weapons<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Query(q): Query<CatalogQuery>,
+) -> Json<serde_json::Value> {
+    Json(state.catalog.list_weapons(
+        q.category.as_deref(),
+        q.q.as_deref(),
+        q.limit.unwrap_or(100).min(500),
+    ))
+}
+
+async fn handle_catalog_weapon_mods<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    AxumPath(weapon): AxumPath<String>,
+) -> impl IntoResponse {
+    match state.catalog.get_weapon_mods(&weapon) {
+        Some(v) => (StatusCode::OK, Json(v)),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "ok": false, "error": format!("weapon not found: {weapon}") })),
+        ),
+    }
+}
+
+async fn handle_catalog_apparel<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Query(q): Query<CatalogQuery>,
+) -> Json<serde_json::Value> {
+    Json(state.catalog.list_apparel(
+        q.slot.as_deref(),
+        q.body_type.as_deref(),
+        q.q.as_deref(),
+        q.limit.unwrap_or(50).min(500),
+    ))
+}
+
+async fn handle_catalog_businesses<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Query(q): Query<CatalogQuery>,
+) -> Json<serde_json::Value> {
+    Json(state.catalog.list_businesses(
+        q.kind.as_deref(),
+        q.q.as_deref(),
+        q.limit.unwrap_or(100).min(500),
+    ))
+}
+
+async fn handle_catalog_properties<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+) -> Json<serde_json::Value> {
+    Json(state.catalog.list_properties())
+}
+
+async fn handle_player_assets<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Query(q): Query<PlayerAssetsQuery>,
+) -> Json<crate::catalog::PlayerOwnedAssets> {
+    let key = q.player.unwrap_or_else(default_player_key);
+    Json(state.catalog.player_assets(&key))
+}
+
+async fn handle_admin_spawn_vehicle<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminSpawnVehicleRequest>,
+) -> (StatusCode, Json<AdminCommandResponse>) {
+    let mods = match parse_hash_list(&req.mod_hashes) {
+        Ok(m) => m,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(AdminCommandResponse {
+                    ok: false,
+                    target_session_id: None,
+                    action: "spawn_vehicle".into(),
+                    message: e,
+                }),
+            );
+        }
+    };
+    let (matched_key, model_hash) =
+        match state
+            .catalog
+            .validate_vehicle_spawn(&req.model, &mods, req.force_probe)
+        {
+            Ok(v) => v,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(AdminCommandResponse {
+                        ok: false,
+                        target_session_id: None,
+                        action: "spawn_vehicle".into(),
+                        message: e,
+                    }),
+                );
+            }
+        };
+
+    // Default spawn position: 4.5m in front of target player if x/y/z omitted
+    let (pos, heading) = if let (Some(x), Some(y), Some(z)) = (req.x, req.y, req.z) {
+        (sixm_protocol::Vec3 { x, y, z }, req.heading.unwrap_or(0.0))
+    } else {
+        let sessions = state.sessions.read().unwrap();
+        let tf = sessions
+            .values()
+            .next()
+            .map(|s| s.transform)
+            .unwrap_or_default();
+        let rad = tf.heading.to_radians();
+        (
+            sixm_protocol::Vec3 {
+                x: tf.position.x - rad.sin() * 4.5,
+                y: tf.position.y + rad.cos() * 4.5,
+                z: tf.position.z + 0.5,
+            },
+            req.heading.unwrap_or(tf.heading),
+        )
+    };
+
+    dispatch_admin_to_session(
+        &state,
+        req.session_id,
+        sixm_protocol::AdminAction::SpawnVehicle {
+            model_hash,
+            position: pos,
+            heading,
+            mod_kit: req.mod_kit,
+            mod_hashes: mods,
+            primary_colour: req.primary_colour,
+            secondary_colour: req.secondary_colour,
+            livery: req.livery,
+            delete_previous: req.delete_previous,
+            probe_id: req.probe_id,
+        },
+        &format!("spawn_vehicle:{matched_key}"),
+    )
+}
+
+async fn handle_admin_delete_vehicle<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminDeleteVehicleRequest>,
+) -> (StatusCode, Json<AdminCommandResponse>) {
+    dispatch_admin_to_session(
+        &state,
+        req.session_id,
+        sixm_protocol::AdminAction::DeleteSpawnedVehicle,
+        "delete_vehicle",
+    )
+}
+
+async fn handle_admin_give_weapon<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminGiveWeaponRequest>,
+) -> (StatusCode, Json<AdminCommandResponse>) {
+    let atts = match parse_hash_list(&req.attachment_hashes) {
+        Ok(a) => a,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(AdminCommandResponse {
+                    ok: false,
+                    target_session_id: None,
+                    action: "give_weapon".into(),
+                    message: e,
+                }),
+            );
+        }
+    };
+    let (matched_key, weapon_hash) =
+        match state
+            .catalog
+            .validate_weapon_give(&req.weapon, &atts, req.force_probe)
+        {
+            Ok(v) => v,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(AdminCommandResponse {
+                        ok: false,
+                        target_session_id: None,
+                        action: "give_weapon".into(),
+                        message: e,
+                    }),
+                );
+            }
+        };
+
+    dispatch_admin_to_session(
+        &state,
+        req.session_id,
+        sixm_protocol::AdminAction::GiveWeaponWithMods {
+            weapon_hash,
+            ammo: req.ammo,
+            attachment_hashes: atts,
+            equip_now: req.equip_now,
+            probe_id: req.probe_id,
+        },
+        &format!("give_weapon:{matched_key}"),
+    )
+}
+
+async fn handle_admin_equip_apparel<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminEquipApparelRequest>,
+) -> (StatusCode, Json<AdminCommandResponse>) {
+    let items = match parse_hash_list(&req.item_hashes) {
+        Ok(i) => i,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(AdminCommandResponse {
+                    ok: false,
+                    target_session_id: None,
+                    action: "equip_apparel".into(),
+                    message: e,
+                }),
+            );
+        }
+    };
+    if let Err(e) =
+        state
+            .catalog
+            .validate_apparel_items(&items, req.body_type.as_deref(), req.force_probe)
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(AdminCommandResponse {
+                ok: false,
+                target_session_id: None,
+                action: "equip_apparel".into(),
+                message: e,
+            }),
+        );
+    }
+    dispatch_admin_to_session(
+        &state,
+        req.session_id,
+        sixm_protocol::AdminAction::EquipApparel {
+            item_hashes: items,
+            probe_id: req.probe_id,
+        },
+        "equip_apparel",
+    )
+}
+
+async fn handle_admin_assign_business<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminAssignAssetRequest>,
+) -> impl IntoResponse {
+    match state
+        .catalog
+        .assign_business(&req.player, &req.id, Utc::now().timestamp_millis())
+    {
+        Ok(rec) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "ok": true, "player": req.player, "business": rec })),
+        ),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        ),
+    }
+}
+
+async fn handle_admin_assign_property<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminAssignAssetRequest>,
+) -> impl IntoResponse {
+    match state
+        .catalog
+        .assign_property(&req.player, &req.id, Utc::now().timestamp_millis())
+    {
+        Ok(rec) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "ok": true, "player": req.player, "property": rec })),
+        ),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        ),
+    }
+}
+
+async fn handle_admin_assign_vehicle<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminAssignVehicleRequest>,
+) -> impl IntoResponse {
+    let mods = match parse_hash_list(&req.mod_hashes) {
+        Ok(m) => m,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "ok": false, "error": e })),
+            );
+        }
+    };
+    let (matched_key, model_hash) = match state.catalog.validate_vehicle_spawn(&req.model, &mods, false) {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "ok": false, "error": e })),
+            );
+        }
+    };
+    let rec = state.catalog.assign_vehicle(
+        &req.player,
+        OwnedVehicleRecord {
+            model: matched_key,
+            model_hash: format!("0x{:08x}", model_hash),
+            mod_hashes: req.mod_hashes,
+            primary_colour: req.primary_colour,
+            secondary_colour: req.secondary_colour,
+            livery: req.livery,
+            assigned_at_ms: Utc::now().timestamp_millis(),
+        },
+    );
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "ok": true, "player": req.player, "vehicle": rec })),
+    )
+}
+
+async fn handle_admin_probe_record<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<ProbeRecordRequest>,
+) -> impl IntoResponse {
+    match state.catalog.record_probe(&req, &Utc::now().to_rfc3339()) {
+        Ok(_) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "ok": true, "domain": req.domain, "target": req.target_key })),
+        ),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        ),
+    }
+}
+
 async fn handle_ws_upgrade<S: StoragePort + 'static>(
     ws: WebSocketUpgrade,
     State(state): State<Arc<RpServerState<S>>>,
@@ -1534,9 +2029,17 @@ pub fn build_router<S: StoragePort + 'static>(state: Arc<RpServerState<S>>) -> R
         .route("/api/status", get(handle_status::<S>))
         .route("/api/world", get(handle_world::<S>))
         .route("/api/player", get(handle_player::<S>))
+        .route("/api/player/assets", get(handle_player_assets::<S>))
         .route("/api/entities", get(handle_entities::<S>))
         .route("/api/events", get(handle_events::<S>))
         .route("/api/events/catalog", get(handle_events_catalog))
+        .route("/api/catalog/vehicles", get(handle_catalog_vehicles::<S>))
+        .route("/api/catalog/vehicles/{model}/tuning", get(handle_catalog_vehicle_tuning::<S>))
+        .route("/api/catalog/weapons", get(handle_catalog_weapons::<S>))
+        .route("/api/catalog/weapons/{weapon}/mods", get(handle_catalog_weapon_mods::<S>))
+        .route("/api/catalog/apparel", get(handle_catalog_apparel::<S>))
+        .route("/api/catalog/businesses", get(handle_catalog_businesses::<S>))
+        .route("/api/catalog/properties", get(handle_catalog_properties::<S>))
         .route("/api/sessions", get(handle_sessions::<S>))
         .route("/api/admin/catalog", get(handle_admin_catalog))
         .route("/api/admin/teleport", post(handle_admin_teleport::<S>))
@@ -1548,6 +2051,14 @@ pub fn build_router<S: StoragePort + 'static>(state: Arc<RpServerState<S>>) -> R
         .route("/api/admin/weapon", post(handle_admin_weapon::<S>))
         .route("/api/admin/action", post(handle_admin_action::<S>))
         .route("/api/admin/money", post(handle_admin_money::<S>))
+        .route("/api/admin/spawn-vehicle", post(handle_admin_spawn_vehicle::<S>))
+        .route("/api/admin/delete-vehicle", post(handle_admin_delete_vehicle::<S>))
+        .route("/api/admin/give-weapon", post(handle_admin_give_weapon::<S>))
+        .route("/api/admin/equip-apparel", post(handle_admin_equip_apparel::<S>))
+        .route("/api/admin/assign-business", post(handle_admin_assign_business::<S>))
+        .route("/api/admin/assign-property", post(handle_admin_assign_property::<S>))
+        .route("/api/admin/assign-vehicle", post(handle_admin_assign_vehicle::<S>))
+        .route("/api/admin/probe/record", post(handle_admin_probe_record::<S>))
         .route("/ws", get(handle_ws_upgrade::<S>))
         .with_state(state.clone());
 

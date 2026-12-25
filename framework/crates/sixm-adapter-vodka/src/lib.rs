@@ -61,6 +61,40 @@ pub(crate) fn append_log_line(line: &str) {
     }
 }
 
+/// Immediately flushes a pre-call JSON breadcrumb before any risky spawn/mod/outfit native
+/// so even a hard game crash pinpoints the exact `(action, model_hash, mod_hashes)` pair.
+pub(crate) fn append_probe_breadcrumb(json_line: &str) {
+    let path = std::env::var("SIXM_PROBE_BREADCRUMB_FILE").unwrap_or_else(|_| {
+        std::env::var("LOCALAPPDATA")
+            .map(|d| format!("{d}\\LeonidaRP\\staging\\mods\\sixm_probe_breadcrumb.jsonl"))
+            .unwrap_or_else(|_| "sixm_probe_breadcrumb.jsonl".into())
+    });
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let _ = writeln!(f, "{json_line}");
+        let _ = f.flush();
+    }
+}
+
+/// Appends deduplicated raw/unknown RAGE 9 script/network events for `journal#37`.
+pub(crate) fn append_unknown_event_line(json_line: &str) {
+    let path = std::env::var("SIXM_UNKNOWN_EVENTS_FILE").unwrap_or_else(|_| {
+        std::env::var("LOCALAPPDATA")
+            .map(|d| format!("{d}\\LeonidaRP\\staging\\mods\\sixm_unknown_events.jsonl"))
+            .unwrap_or_else(|_| "sixm_unknown_events.jsonl".into())
+    });
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let _ = writeln!(f, "{json_line}");
+    }
+}
+
 fn start_background_client(
     server_ws_url: String,
     nui_ipc_bind: String,

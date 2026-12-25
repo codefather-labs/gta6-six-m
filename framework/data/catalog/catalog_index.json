@@ -51,6 +51,28 @@
       "phones": 9,
       "collectibles": 1012,
       "garments_count": 4573
+    },
+    "vehicle_compatibility": {
+      "file": "vehicle_compatibility.json",
+      "vehicles": 324,
+      "universal_mods": 30,
+      "model_specific_mod_groups": 3
+    },
+    "weapon_compatibility": {
+      "file": "weapon_compatibility.json",
+      "weapon_specs": 79,
+      "matched_mods": 711,
+      "unmatched_mods": 0
+    },
+    "apparel_compatibility": {
+      "file": "apparel_compatibility.json",
+      "garments": 4573,
+      "jewelry": 131,
+      "by_body_type": {
+        "male_mr1": 2170,
+        "female_fr1": 2403,
+        "universal": 0
+      }
     }
   },
   "natives_database_total": 6831

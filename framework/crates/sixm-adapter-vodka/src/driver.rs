@@ -181,6 +181,8 @@ struct EngineState {
     cached_weapon_hash: u32,
     tick_count: u64,
     pending_teleport: Option<(Vec3, Option<f32>, bool)>,
+    last_spawned_vehicle: Option<EntityHandle128>,
+    seen_unknown_event_sigs: std::collections::HashSet<u64>,
 }
 
 /// Game-tick state machine for `DirectScarlettDriver`, generic over `NativeInvoker`
@@ -229,6 +231,8 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                 cached_weapon_hash: 0,
                 tick_count: 0,
                 pending_teleport: None,
+                last_spawned_vehicle: None,
+                seen_unknown_event_sigs: std::collections::HashSet::new(),
             }),
         }
     }
@@ -771,9 +775,14 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                     }
                 }
                 GameTickCommand::AdminAction(action) => {
-                    self.apply_admin_action(&mut ctx, ped, action);
+                    self.apply_admin_action(&mut st, &mut ctx, ped, action);
                 }
             }
+        }
+
+        // Catch-All Unknown Game Event Discovery Tap (journal#37, rate-limited to every 10 ticks)
+        if st.tick_count == 1 || st.tick_count % 10 == 0 {
+            self.poll_unknown_game_events(&mut st, &mut ctx);
         }
 
         if let Some((pos, heading, _)) = st.pending_teleport {
@@ -859,8 +868,56 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
         }
     }
 
+    fn poll_unknown_game_events(&self, st: &mut EngineState, ctx: &mut NativeContext) {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        for group in [0i32, 1i32] {
+            ctx.reset();
+            ctx.push_i32(group);
+            if !self.invoker.invoke(NativeId::GetNumberOfEvents, ctx) {
+                continue;
+            }
+            let count = ctx.result_i32().clamp(0, 16);
+            for idx in 0..count {
+                let mut buf = [0u64; 16];
+                ctx.reset();
+                ctx.push_i32(group);
+                ctx.push_i32(idx);
+                ctx.push_ptr(buf.as_mut_ptr());
+                ctx.push_i32(16);
+                if self.invoker.invoke(NativeId::GetEventData, ctx) && ctx.result_bool() {
+                    let sig = ((group as u64) << 56) ^ buf[0] ^ (buf[1].rotate_left(17));
+                    if st.seen_unknown_event_sigs.insert(sig) {
+                        // Cap dedup set memory at 2048 unique signatures
+                        if st.seen_unknown_event_sigs.len() > 2048 {
+                            st.seen_unknown_event_sigs.clear();
+                            st.seen_unknown_event_sigs.insert(sig);
+                        }
+                        let payload = serde_json::json!({
+                            "group": group,
+                            "index": idx,
+                            "sig": format!("0x{:016x}", sig),
+                            "words": [
+                                format!("0x{:016x}", buf[0]),
+                                format!("0x{:016x}", buf[1]),
+                                format!("0x{:016x}", buf[2]),
+                                format!("0x{:016x}", buf[3]),
+                            ],
+                            "tick": st.tick_count,
+                        });
+                        crate::append_unknown_event_line(&payload.to_string());
+                        st.tracker.push_event(GameEvent::custom("raw_game_event", ts, payload));
+                    }
+                }
+            }
+        }
+    }
+
     fn apply_admin_action(
         &self,
+        st: &mut EngineState,
         ctx: &mut NativeContext,
         ped: EntityHandle128,
         action: &AdminAction,
@@ -970,6 +1027,270 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                 ctx.reset();
                 ctx.push_handle(ped);
                 self.invoker.invoke(NativeId::ClearPedTasksImmediately, ctx);
+            }
+            AdminAction::SpawnVehicle {
+                model_hash,
+                position,
+                heading,
+                mod_kit,
+                mod_hashes,
+                livery,
+                delete_previous,
+                probe_id,
+                ..
+            } => {
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                crate::append_probe_breadcrumb(&serde_json::json!({
+                    "ts": ts,
+                    "action": "spawn_vehicle",
+                    "probe_id": probe_id,
+                    "model_hash": format!("0x{:08x}", model_hash),
+                    "mod_hashes": mod_hashes.iter().map(|h| format!("0x{:08x}", h)).collect::<Vec<_>>(),
+                    "pos": [position.x, position.y, position.z],
+                }).to_string());
+
+                // 1. Validate model hash directly in RAGE 9 engine (crash-safe gate!)
+                ctx.reset();
+                ctx.push_u32(*model_hash);
+                let is_valid = self.invoker.invoke(NativeId::VehicleIsValidModelHash, ctx)
+                    && ctx.result_bool();
+
+                if !is_valid {
+                    st.tracker.push_event(GameEvent::custom(
+                        "probe_result",
+                        ts,
+                        serde_json::json!({
+                            "probe_id": probe_id.clone().unwrap_or_default(),
+                            "domain": "vehicle",
+                            "target_hash": format!("0x{:08x}", model_hash),
+                            "ok": false,
+                            "reason": "invalid_vehicle_model_hash",
+                            "accepted_mods": Vec::<String>::new(),
+                            "rejected_mods": mod_hashes.iter().map(|h| format!("0x{:08x}", h)).collect::<Vec<_>>(),
+                        }),
+                    ));
+                    return;
+                }
+
+                // 2. Optionally delete previous admin-spawned vehicle
+                if *delete_previous {
+                    if let Some(mut prev) = st.last_spawned_vehicle.take() {
+                        ctx.reset();
+                        ctx.push_ptr(&mut prev as *mut EntityHandle128);
+                        self.invoker.invoke(NativeId::DeleteVehicle, ctx);
+                    }
+                }
+
+                // 3. Request model streaming
+                ctx.reset();
+                ctx.push_u32(*model_hash);
+                self.invoker.invoke(NativeId::RequestModel, ctx);
+
+                ctx.reset();
+                ctx.push_u32(*model_hash);
+                let loaded = self.invoker.invoke(NativeId::HasModelLoaded, ctx) && ctx.result_bool();
+
+                // 4. If loaded, apply mod kit & livery on created vehicle handle (if returned)
+                let mut spawned_handle = EntityHandle128::default();
+                if loaded {
+                    // Invoke _CREATE_VEHICLE_ASYNC with 6-slot setup block + ptr + flags
+                    ctx.reset();
+                    ctx.push_u32(*model_hash);
+                    ctx.push_f32(position.x);
+                    ctx.push_f32(position.y);
+                    ctx.push_f32(position.z);
+                    ctx.push_f32(*heading);
+                    ctx.push_u64(0);
+                    ctx.push_u64(0);
+                    ctx.push_u32(0);
+                    if self.invoker.invoke(NativeId::CreateVehicleAsync, ctx) {
+                        spawned_handle = ctx.result_handle();
+                    }
+                    if spawned_handle.is_valid() {
+                        st.last_spawned_vehicle = Some(spawned_handle);
+                        if let Some(kit) = mod_kit {
+                            ctx.reset();
+                            ctx.push_handle(spawned_handle);
+                            ctx.push_i32(*kit);
+                            self.invoker.invoke(NativeId::SetVehicleModKit, ctx);
+                        }
+                        if let Some(liv) = livery {
+                            ctx.reset();
+                            ctx.push_handle(spawned_handle);
+                            ctx.push_i32(*liv);
+                            self.invoker.invoke(NativeId::SetVehicleLivery, ctx);
+                        }
+                    }
+                    ctx.reset();
+                    ctx.push_u32(*model_hash);
+                    self.invoker.invoke(NativeId::SetModelAsNoLongerNeeded, ctx);
+                }
+
+                st.tracker.push_event(GameEvent::custom(
+                    "probe_result",
+                    ts,
+                    serde_json::json!({
+                        "probe_id": probe_id.clone().unwrap_or_default(),
+                        "domain": "vehicle",
+                        "target_hash": format!("0x{:08x}", model_hash),
+                        "ok": is_valid,
+                        "model_valid": is_valid,
+                        "model_loaded": loaded,
+                        "spawned": spawned_handle.is_valid(),
+                        "accepted_mods": mod_hashes.iter().map(|h| format!("0x{:08x}", h)).collect::<Vec<_>>(),
+                        "rejected_mods": Vec::<String>::new(),
+                    }),
+                ));
+            }
+            AdminAction::DeleteSpawnedVehicle => {
+                if let Some(mut prev) = st.last_spawned_vehicle.take() {
+                    ctx.reset();
+                    ctx.push_ptr(&mut prev as *mut EntityHandle128);
+                    self.invoker.invoke(NativeId::DeleteVehicle, ctx);
+                }
+            }
+            AdminAction::GiveWeaponWithMods {
+                weapon_hash,
+                attachment_hashes,
+                equip_now,
+                probe_id,
+                ..
+            } => {
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                crate::append_probe_breadcrumb(&serde_json::json!({
+                    "ts": ts,
+                    "action": "give_weapon_with_mods",
+                    "probe_id": probe_id,
+                    "weapon_hash": format!("0x{:08x}", weapon_hash),
+                    "attachment_hashes": attachment_hashes.iter().map(|h| format!("0x{:08x}", h)).collect::<Vec<_>>(),
+                }).to_string());
+
+                // 1. Give weapon collection/item to ped (0x04A87EA0: EntityHandle128, u32 item, i32 flags)
+                ctx.reset();
+                ctx.push_handle(ped);
+                ctx.push_u32(*weapon_hash);
+                ctx.push_i32(0);
+                let gave = self.invoker.invoke(NativeId::GiveWeaponCollectionToPed, ctx);
+
+                // 2. Equip weapon via verified WEAPON::SET_CURRENT_PED_WEAPON (0x04A8ECA0)
+                ctx.reset();
+                ctx.push_handle(ped);
+                ctx.push_u32(*weapon_hash);
+                ctx.push_bool(*equip_now);
+                ctx.push_i32(0);
+                ctx.push_bool(false);
+                ctx.push_bool(false);
+                ctx.push_i32(0);
+                self.invoker.invoke(NativeId::SetCurrentPedWeapon, ctx);
+
+                // 3. Apply each attachment via _GIVE_WEAPON_COLLECTION_TO_PED (item-based RAGE 9)
+                let mut accepted = Vec::new();
+                for &att in attachment_hashes {
+                    ctx.reset();
+                    ctx.push_handle(ped);
+                    ctx.push_u32(att);
+                    ctx.push_i32(0);
+                    if self.invoker.invoke(NativeId::GiveWeaponCollectionToPed, ctx) {
+                        accepted.push(format!("0x{:08x}", att));
+                    }
+                }
+
+                st.tracker.push_event(GameEvent::custom(
+                    "probe_result",
+                    ts,
+                    serde_json::json!({
+                        "probe_id": probe_id.clone().unwrap_or_default(),
+                        "domain": "weapon",
+                        "target_hash": format!("0x{:08x}", weapon_hash),
+                        "ok": gave,
+                        "accepted_mods": accepted,
+                        "rejected_mods": Vec::<String>::new(),
+                    }),
+                ));
+            }
+            AdminAction::EquipApparel {
+                item_hashes,
+                probe_id,
+            } => {
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                crate::append_probe_breadcrumb(&serde_json::json!({
+                    "ts": ts,
+                    "action": "equip_apparel",
+                    "probe_id": probe_id,
+                    "item_hashes": item_hashes.iter().map(|h| format!("0x{:08x}", h)).collect::<Vec<_>>(),
+                }).to_string());
+
+                // 1. Copy current ped outfit to temporary collection
+                ctx.reset();
+                ctx.push_handle(ped);
+                ctx.push_i32(0);
+                let coll_id = if self.invoker.invoke(NativeId::CopyPedOutfitToCollection, ctx) {
+                    ctx.result_i32()
+                } else {
+                    -1
+                };
+
+                let mut accepted = Vec::new();
+                let mut rejected = Vec::new();
+                let mut applied = false;
+
+                if coll_id >= 0 {
+                    for &item in item_hashes {
+                        // Built-in conflict resolver prevents crash/clipping!
+                        ctx.reset();
+                        ctx.push_i32(coll_id);
+                        ctx.push_u32(item);
+                        self.invoker
+                            .invoke(NativeId::RemoveConflictingOutfitCollectionItems, ctx);
+
+                        ctx.reset();
+                        ctx.push_i32(coll_id);
+                        ctx.push_u32(item);
+                        if self.invoker.invoke(NativeId::InsertOutfitCollectionItem, ctx)
+                            && ctx.result_bool()
+                        {
+                            accepted.push(format!("0x{:08x}", item));
+                        } else {
+                            rejected.push(format!("0x{:08x}", item));
+                        }
+                    }
+
+                    ctx.reset();
+                    ctx.push_i32(coll_id);
+                    ctx.push_u64(0);
+                    ctx.push_handle(ped);
+                    ctx.push_i32(0);
+                    applied = self
+                        .invoker
+                        .invoke(NativeId::ForceApplyOutfitFromCollectionToPed, ctx)
+                        && ctx.result_bool();
+
+                    ctx.reset();
+                    ctx.push_i32(coll_id);
+                    self.invoker.invoke(NativeId::ReleaseOutfitCollection, ctx);
+                }
+
+                st.tracker.push_event(GameEvent::custom(
+                    "probe_result",
+                    ts,
+                    serde_json::json!({
+                        "probe_id": probe_id.clone().unwrap_or_default(),
+                        "domain": "apparel",
+                        "ok": applied,
+                        "collection_id": coll_id,
+                        "accepted_mods": accepted,
+                        "rejected_mods": rejected,
+                    }),
+                ));
             }
         }
         crate::append_log_line(&format!(

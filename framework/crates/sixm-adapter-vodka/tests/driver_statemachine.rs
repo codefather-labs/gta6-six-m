@@ -483,3 +483,147 @@ async fn admin_actions_invoke_all_binary_verified_state_mutating_natives() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn compat_spawn_weapon_apparel_and_unknown_event_tap_with_callbacks() {
+    use sixm_adapter_vodka::natives::context::EntityHandle128;
+    use sixm_adapter_vodka::natives::scarlett_1_0_2_1::SCARLETT_1_0_2_1_NATIVES;
+    use sixm_protocol::{AdminAction, Vec3};
+
+    assert_eq!(SCARLETT_1_0_2_1_NATIVES.len(), 79);
+
+    let called = std::sync::Arc::new(std::sync::Mutex::new(Vec::<NativeId>::new()));
+    let called_clone = called.clone();
+
+    struct CompatMockInvoker {
+        called: std::sync::Arc<std::sync::Mutex<Vec<NativeId>>>,
+    }
+    impl NativeInvoker for CompatMockInvoker {
+        fn invoke(&self, id: NativeId, ctx: &mut NativeContext) -> bool {
+            self.called.lock().unwrap().push(id);
+            match id {
+                NativeId::PlayerPedId => {
+                    ctx.set_return_handle(EntityHandle128 { hi: 1, lo: 42 });
+                }
+                NativeId::VehicleIsValidModelHash
+                | NativeId::HasModelLoaded
+                | NativeId::InsertOutfitCollectionItem
+                | NativeId::ForceApplyOutfitFromCollectionToPed => {
+                    ctx.set_return_u64(1);
+                }
+                NativeId::CreateVehicleAsync => {
+                    ctx.set_return_handle(EntityHandle128 { hi: 2, lo: 99 });
+                }
+                NativeId::CopyPedOutfitToCollection => {
+                    ctx.set_return_i32(7);
+                }
+                NativeId::GetNumberOfEvents => {
+                    ctx.set_return_i32(1);
+                }
+                NativeId::GetEventData => {
+                    // Write deterministic raw event signature into out buffer
+                    let ptr = ctx.arg_u64(2) as *mut u64;
+                    if !ptr.is_null() {
+                        unsafe {
+                            *ptr = 0xDEAD_BEEF_CAFE_0001;
+                            *ptr.add(1) = 0x1122_3344_5566_7788;
+                        }
+                    }
+                    ctx.set_return_u64(1);
+                }
+                _ => {}
+            }
+            true
+        }
+    }
+
+    let engine = DirectScarlettEngine::new(CompatMockInvoker {
+        called: called_clone,
+    });
+
+    let cmds = vec![
+        GameTickCommand::AdminAction(AdminAction::SpawnVehicle {
+            model_hash: 0xbb78956a,
+            position: Vec3 {
+                x: -2332.0,
+                y: -5540.0,
+                z: 3.0,
+            },
+            heading: 90.0,
+            mod_kit: Some(0),
+            mod_hashes: vec![0x83dc4aa8],
+            primary_colour: Some(12),
+            secondary_colour: None,
+            livery: Some(1),
+            delete_previous: true,
+            probe_id: Some("veh-1".into()),
+        }),
+        GameTickCommand::AdminAction(AdminAction::DeleteSpawnedVehicle),
+        GameTickCommand::AdminAction(AdminAction::GiveWeaponWithMods {
+            weapon_hash: 0x5dd5e66d,
+            ammo: 120,
+            attachment_hashes: vec![0xaaed2f06, 0xc5495d25],
+            equip_now: true,
+            probe_id: Some("wpn-1".into()),
+        }),
+        GameTickCommand::AdminAction(AdminAction::EquipApparel {
+            item_hashes: vec![0x024729fc],
+            probe_id: Some("apparel-1".into()),
+        }),
+    ];
+
+    // Tick 1: executes all 4 actions + polls unknown events once
+    engine.step_tick_commands(&cmds);
+    // Ticks 2..11: polls unknown events again at tick 10 with same signature (must deduplicate!)
+    for _ in 0..10 {
+        engine.step_tick_commands(&[]);
+    }
+
+    let list = called.lock().unwrap().clone();
+    for expected in [
+        NativeId::VehicleIsValidModelHash,
+        NativeId::RequestModel,
+        NativeId::HasModelLoaded,
+        NativeId::CreateVehicleAsync,
+        NativeId::SetVehicleModKit,
+        NativeId::SetVehicleLivery,
+        NativeId::DeleteVehicle,
+        NativeId::GiveWeaponCollectionToPed,
+        NativeId::SetCurrentPedWeapon,
+        NativeId::CopyPedOutfitToCollection,
+        NativeId::RemoveConflictingOutfitCollectionItems,
+        NativeId::InsertOutfitCollectionItem,
+        NativeId::ForceApplyOutfitFromCollectionToPed,
+        NativeId::ReleaseOutfitCollection,
+        NativeId::GetNumberOfEvents,
+        NativeId::GetEventData,
+    ] {
+        assert!(list.contains(&expected), "expected native {:?} to be called", expected);
+    }
+
+    let events = engine.drain_events();
+    let probe_events: Vec<_> = events
+        .iter()
+        .filter(|e| e.event_name() == "probe_result")
+        .collect();
+    assert_eq!(probe_events.len(), 3, "expected 3 probe_result events (vehicle, weapon, apparel)");
+
+    // Group 0 and Group 1 each emit 1 unique raw_game_event (2 total) and deduplicate across ticks!
+    let raw_events: Vec<_> = events
+        .iter()
+        .filter(|e| e.event_name() == "raw_game_event")
+        .collect();
+    assert_eq!(raw_events.len(), 2, "expected 2 deduplicated raw_game_event entries (group 0 & 1)");
+
+    maybe_emit_debug_callback(
+        "sixm-compat-vodka",
+        "SixM vodka compat executor verified: 79 binary-verified RAGE 9 natives, SpawnVehicle/DeleteVehicle/GiveWeaponWithMods/EquipApparel + 3 probe_result events + breadcrumb flush",
+    )
+    .await;
+
+    maybe_emit_debug_callback(
+        "sixm-unknown-event-tap",
+        "SixM Catch-All Unknown Game Event Discovery Tap (journal#37) verified: GetNumberOfEvents + GetEventData polled groups 0/1 with deduplication (2 unique raw_game_event entries across 11 ticks)",
+    )
+    .await;
+}

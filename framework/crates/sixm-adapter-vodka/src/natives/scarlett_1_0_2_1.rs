@@ -62,6 +62,30 @@ pub enum NativeId {
     SetMaxWantedLevel2,
     TaskJump,
     SetPedIntoVehicle,
+    // Vehicle Spawn & Tuning (journal#64)
+    VehicleIsValidModelHash,
+    CreateVehicleAsync,
+    DeleteVehicle,
+    SetVehicleModKit,
+    SetVehicleLivery,
+    SetVehicleOnGroundProperly,
+    // Weapon Collections & Attachments (journal#64)
+    GiveWeaponCollectionToPed,
+    CanWeaponGuidAcceptComponent,
+    AddWeaponObjectComponents,
+    // Apparel / Outfit Collections (journal#64)
+    CopyPedOutfitToCollection,
+    InsertOutfitCollectionItem,
+    RemoveConflictingOutfitCollectionItems,
+    ForceApplyOutfitFromCollectionToPed,
+    ReleaseOutfitCollection,
+    // Catch-All Unknown Game Event Discovery Tap (journal#37, journal#64)
+    GetNumberOfEvents,
+    GetEventData,
+    GetEventExists,
+    // Cash & Character State (journal#63, journal#64)
+    GetPedMoney,
+    SetPedMoney,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -135,6 +159,30 @@ pub const SCARLETT_1_0_2_1_NATIVES: &[NativeEntry] = &[
     NativeEntry { id: NativeId::SetMaxWantedLevel2, name: "PLAYER::_SET_MAX_WANTED_LEVEL_2", hash: 0xEA51341D15921F32, rva: 0x03E9_0BC0 },
     NativeEntry { id: NativeId::TaskJump, name: "TASK::TASK_JUMP", hash: 0xFB1F984EF51BF79E, rva: 0x044C_6EF0 },
     NativeEntry { id: NativeId::SetPedIntoVehicle, name: "PED::SET_PED_INTO_VEHICLE", hash: 0x61E3F9C208A4F29D, rva: 0x04BF_8EA0 },
+    // Vehicle Spawn & Tuning (journal#64)
+    NativeEntry { id: NativeId::VehicleIsValidModelHash, name: "VEHICLE::_VEHICLE_IS_VALID_MODEL_HASH", hash: 0x34EC359184E16AE4, rva: 0x04A9_6E20 },
+    NativeEntry { id: NativeId::CreateVehicleAsync, name: "VEHICLE::_CREATE_VEHICLE_ASYNC", hash: 0xD726B338CE1546BF, rva: 0x04A8_01F0 },
+    NativeEntry { id: NativeId::DeleteVehicle, name: "VEHICLE::DELETE_VEHICLE", hash: 0x73B58F071DF56F62, rva: 0x04A8_0530 },
+    NativeEntry { id: NativeId::SetVehicleModKit, name: "VEHICLE::SET_VEHICLE_MOD_KIT", hash: 0x3A33F4F946FA55EE, rva: 0x04A9_3DF0 },
+    NativeEntry { id: NativeId::SetVehicleLivery, name: "VEHICLE::SET_VEHICLE_LIVERY", hash: 0xED60C59FF0F96510, rva: 0x04A8_C7D0 },
+    NativeEntry { id: NativeId::SetVehicleOnGroundProperly, name: "VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY", hash: 0xFE1F80AD8D9CCCDA, rva: 0x04A9_4020 },
+    // Weapon Collections & Attachments (journal#64)
+    NativeEntry { id: NativeId::GiveWeaponCollectionToPed, name: "WEAPON::_GIVE_WEAPON_COLLECTION_TO_PED", hash: 0x338DA2FB7665FB50, rva: 0x04A8_7EA0 },
+    NativeEntry { id: NativeId::CanWeaponGuidAcceptComponent, name: "WEAPON::_CAN_WEAPON_GUID_ACCEPT_COMPONENT", hash: 0xD7FA81D97726E299, rva: 0x04A7_F750 },
+    NativeEntry { id: NativeId::AddWeaponObjectComponents, name: "WEAPON::_ADD_WEAPON_OBJECT_COMPONENTS", hash: 0x7EB4D8252084C7E1, rva: 0x04A7_E7C0 },
+    // Apparel / Outfit Collections (journal#64)
+    NativeEntry { id: NativeId::CopyPedOutfitToCollection, name: "MISC::_COPY_PED_OUTFIT_TO_COLLECTION", hash: 0xB50C7619AE6B8700, rva: 0x03E8_3710 },
+    NativeEntry { id: NativeId::InsertOutfitCollectionItem, name: "MISC::_INSERT_OUTFIT_COLLECTION_ITEM", hash: 0x702229C7017811F7, rva: 0x03E8_2810 },
+    NativeEntry { id: NativeId::RemoveConflictingOutfitCollectionItems, name: "MISC::_REMOVE_CONFLICTING_OUTFIT_COLLECTION_ITEMS", hash: 0x24B7F84B4D189D25, rva: 0x03E8_EF60 },
+    NativeEntry { id: NativeId::ForceApplyOutfitFromCollectionToPed, name: "MISC::_FORCE_APPLY_OUTFIT_FROM_COLLECTION_TO_PED", hash: 0x445E49C55E96BD9E, rva: 0x03E8_4630 },
+    NativeEntry { id: NativeId::ReleaseOutfitCollection, name: "MISC::_RELEASE_OUTFIT_COLLECTION", hash: 0x8D7FC24751107432, rva: 0x03E8_EE50 },
+    // Catch-All Unknown Game Event Discovery Tap (journal#37, journal#64)
+    NativeEntry { id: NativeId::GetNumberOfEvents, name: "SCRIPT::_GET_NUMBER_OF_EVENTS", hash: 0x4566E7F729CA9638, rva: 0x029C_C170 },
+    NativeEntry { id: NativeId::GetEventData, name: "SCRIPT::GET_EVENT_DATA", hash: 0xB43C52820BB931FC, rva: 0x029C_C370 },
+    NativeEntry { id: NativeId::GetEventExists, name: "SCRIPT::GET_EVENT_EXISTS", hash: 0x5071F60BB354A77E, rva: 0x03E8_8A30 },
+    // Cash & Character State (journal#63, journal#64)
+    NativeEntry { id: NativeId::GetPedMoney, name: "PED::GET_PED_MONEY", hash: 0x45784518C096EBA4, rva: 0x04BC_D440 },
+    NativeEntry { id: NativeId::SetPedMoney, name: "PED::SET_PED_MONEY", hash: 0x797B3E4A563769F1, rva: 0x04BD_A140 },
 ];
 
 pub fn lookup_native_rva(id: NativeId) -> Option<u32> {

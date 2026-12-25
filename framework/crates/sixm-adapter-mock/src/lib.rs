@@ -303,6 +303,80 @@ impl GameBackend for MockGameBackend {
             AdminAction::SetVelocity { velocity } => {
                 self.local.write().unwrap().transform.velocity = velocity;
             }
+            AdminAction::SpawnVehicle {
+                model_hash,
+                mod_hashes,
+                probe_id,
+                ..
+            } => {
+                self.push_event(GameEvent::custom(
+                    "probe_result",
+                    ts,
+                    serde_json::json!({
+                        "probe_id": probe_id.unwrap_or_default(),
+                        "domain": "vehicle",
+                        "target_hash": format!("0x{:08x}", model_hash),
+                        "accepted_mods": mod_hashes.iter().map(|h| format!("0x{:08x}", h)).collect::<Vec<_>>(),
+                        "rejected_mods": Vec::<String>::new(),
+                        "ok": true,
+                    }),
+                ));
+            }
+            AdminAction::DeleteSpawnedVehicle => {
+                self.push_event(GameEvent::custom(
+                    "vehicle_deleted",
+                    ts,
+                    serde_json::json!({ "ok": true }),
+                ));
+            }
+            AdminAction::GiveWeaponWithMods {
+                weapon_hash,
+                attachment_hashes,
+                probe_id,
+                ..
+            } => {
+                let local = *self.local.read().unwrap();
+                if let Ok(ev) = GameEvent::with_typed_payload(
+                    GameEventKind::OnWeaponChange,
+                    ts,
+                    &WeaponChangeEventData {
+                        old_weapon_hash: 0,
+                        new_weapon_hash: weapon_hash,
+                        position: local.transform.position,
+                        ped_handle: 1,
+                    },
+                ) {
+                    self.push_event(ev);
+                }
+                self.push_event(GameEvent::custom(
+                    "probe_result",
+                    ts,
+                    serde_json::json!({
+                        "probe_id": probe_id.unwrap_or_default(),
+                        "domain": "weapon",
+                        "target_hash": format!("0x{:08x}", weapon_hash),
+                        "accepted_mods": attachment_hashes.iter().map(|h| format!("0x{:08x}", h)).collect::<Vec<_>>(),
+                        "rejected_mods": Vec::<String>::new(),
+                        "ok": true,
+                    }),
+                ));
+            }
+            AdminAction::EquipApparel {
+                item_hashes,
+                probe_id,
+            } => {
+                self.push_event(GameEvent::custom(
+                    "probe_result",
+                    ts,
+                    serde_json::json!({
+                        "probe_id": probe_id.unwrap_or_default(),
+                        "domain": "apparel",
+                        "accepted_mods": item_hashes.iter().map(|h| format!("0x{:08x}", h)).collect::<Vec<_>>(),
+                        "rejected_mods": Vec::<String>::new(),
+                        "ok": true,
+                    }),
+                ));
+            }
             _ => {}
         }
     }
