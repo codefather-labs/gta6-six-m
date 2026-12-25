@@ -161,6 +161,10 @@ async fn live_server_two_clients_sync_commands_and_debug_router() {
                 },
                 health: 100,
                 armor: 50,
+                motion: sixm_protocol::PlayerMotionFlags::default(),
+                weapon_hash: 0,
+                model_hash: 0,
+                aim_target: None,
             },
         )
         .await;

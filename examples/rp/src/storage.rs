@@ -6,6 +6,31 @@ use std::path::Path;
 use std::sync::Mutex;
 use uuid::Uuid;
 
+/// Persisted ban row stored in SQLite `bans` table across server restarts (P0).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersistedBanRow {
+    pub ban_id: Uuid,
+    pub session_id: Option<Uuid>,
+    pub account_id: Option<Uuid>,
+    pub username: Option<String>,
+    pub rule_id: String,
+    pub reason: String,
+    pub score: u32,
+    pub evidence: String,
+    pub banned_at_ms: i64,
+    pub expires_at_ms: Option<i64>,
+}
+
+/// Persisted auth credential row stored in SQLite `auth_credentials` table (P0).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthCredentialRow {
+    pub username: String,
+    pub account_id: Uuid,
+    pub salt_hex: String,
+    pub password_hash_hex: String,
+    pub created_at_ms: i64,
+}
+
 /// Driven persistence port (Hexagonal Architecture).
 pub trait StoragePort: Send + Sync {
     fn get_or_create_account(&self, username: &str, now_ms: i64) -> Result<Account, DomainError>;
@@ -46,6 +71,26 @@ pub trait StoragePort: Send + Sync {
         item_id: &str,
         quantity: u32,
     ) -> Result<Inventory, DomainError>;
+
+    fn save_ban(&self, _ban: &PersistedBanRow) -> Result<(), DomainError> {
+        Ok(())
+    }
+
+    fn delete_bans(&self, _account_id: Option<Uuid>, _username: Option<&str>) -> Result<usize, DomainError> {
+        Ok(0)
+    }
+
+    fn load_bans(&self) -> Result<Vec<PersistedBanRow>, DomainError> {
+        Ok(Vec::new())
+    }
+
+    fn create_auth_credential(&self, _cred: &AuthCredentialRow) -> Result<(), DomainError> {
+        Ok(())
+    }
+
+    fn get_auth_credential(&self, _username: &str) -> Result<Option<AuthCredentialRow>, DomainError> {
+        Ok(None)
+    }
 }
 
 pub struct SqliteStorage {
@@ -63,7 +108,18 @@ impl SqliteStorage {
     }
 
     pub fn open_file(path: impl AsRef<Path>) -> Result<Self, DomainError> {
-        let conn = Connection::open(path).map_err(|e| DomainError::Storage(e.to_string()))?;
+        let p = path.as_ref();
+        if let Some(parent) = p.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| DomainError::Storage(e.to_string()))?;
+            }
+        }
+        let conn = Connection::open(p).map_err(|e| DomainError::Storage(e.to_string()))?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;",
+        )
+        .map_err(|e| DomainError::Storage(e.to_string()))?;
         let storage = Self {
             conn: Mutex::new(conn),
         };
@@ -115,6 +171,25 @@ impl SqliteStorage {
                 reason TEXT NOT NULL,
                 timestamp_ms INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS bans (
+                ban_id TEXT PRIMARY KEY,
+                session_id TEXT,
+                account_id TEXT,
+                username TEXT,
+                rule_id TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                score INTEGER NOT NULL,
+                evidence TEXT NOT NULL,
+                banned_at_ms INTEGER NOT NULL,
+                expires_at_ms INTEGER
+            );
+            CREATE TABLE IF NOT EXISTS auth_credentials (
+                username TEXT PRIMARY KEY,
+                account_id TEXT NOT NULL,
+                salt_hex TEXT NOT NULL,
+                password_hash_hex TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL
+            );
             ",
         )
         .map_err(|e| DomainError::Storage(e.to_string()))?;
@@ -145,6 +220,7 @@ impl SqliteStorage {
                 heading: row.get(13)?,
                 on_foot: true,
                 vehicle_id: None,
+                seat_index: None,
             },
         })
     }
@@ -504,5 +580,113 @@ impl StoragePort for SqliteStorage {
         let updated = Self::load_inventory_locked(&tx, character_id)?;
         tx.commit().map_err(|e| DomainError::Storage(e.to_string()))?;
         Ok(updated)
+    }
+
+    fn save_ban(&self, ban: &PersistedBanRow) -> Result<(), DomainError> {
+        let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        conn.execute(
+            "INSERT OR REPLACE INTO bans (ban_id, session_id, account_id, username, rule_id, reason, score, evidence, banned_at_ms, expires_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                ban.ban_id.to_string(),
+                ban.session_id.map(|u| u.to_string()),
+                ban.account_id.map(|u| u.to_string()),
+                ban.username,
+                ban.rule_id,
+                ban.reason,
+                ban.score,
+                ban.evidence,
+                ban.banned_at_ms,
+                ban.expires_at_ms,
+            ],
+        )
+        .map_err(|e| DomainError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    fn delete_bans(&self, account_id: Option<Uuid>, username: Option<&str>) -> Result<usize, DomainError> {
+        let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        let mut removed = 0usize;
+        if let Some(aid) = account_id {
+            removed += conn
+                .execute("DELETE FROM bans WHERE account_id = ?1", params![aid.to_string()])
+                .map_err(|e| DomainError::Storage(e.to_string()))?;
+        }
+        if let Some(u) = username {
+            removed += conn
+                .execute("DELETE FROM bans WHERE LOWER(username) = LOWER(?1)", params![u])
+                .map_err(|e| DomainError::Storage(e.to_string()))?;
+        }
+        Ok(removed)
+    }
+
+    fn load_bans(&self) -> Result<Vec<PersistedBanRow>, DomainError> {
+        let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT ban_id, session_id, account_id, username, rule_id, reason, score, evidence, banned_at_ms, expires_at_ms FROM bans",
+            )
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |r| {
+                let ban_id_s: String = r.get(0)?;
+                let sid_s: Option<String> = r.get(1)?;
+                let aid_s: Option<String> = r.get(2)?;
+                Ok(PersistedBanRow {
+                    ban_id: Uuid::parse_str(&ban_id_s).unwrap_or_else(|_| Uuid::new_v4()),
+                    session_id: sid_s.and_then(|s| Uuid::parse_str(&s).ok()),
+                    account_id: aid_s.and_then(|s| Uuid::parse_str(&s).ok()),
+                    username: r.get(3)?,
+                    rule_id: r.get(4)?,
+                    reason: r.get(5)?,
+                    score: r.get(6)?,
+                    evidence: r.get(7)?,
+                    banned_at_ms: r.get(8)?,
+                    expires_at_ms: r.get(9)?,
+                })
+            })
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| DomainError::Storage(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    fn create_auth_credential(&self, cred: &AuthCredentialRow) -> Result<(), DomainError> {
+        let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        conn.execute(
+            "INSERT INTO auth_credentials (username, account_id, salt_hex, password_hash_hex, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                cred.username.to_ascii_lowercase(),
+                cred.account_id.to_string(),
+                cred.salt_hex,
+                cred.password_hash_hex,
+                cred.created_at_ms,
+            ],
+        )
+        .map_err(|e| DomainError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    fn get_auth_credential(&self, username: &str) -> Result<Option<AuthCredentialRow>, DomainError> {
+        let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        conn.query_row(
+            "SELECT username, account_id, salt_hex, password_hash_hex, created_at_ms FROM auth_credentials WHERE username = ?1",
+            params![username.to_ascii_lowercase()],
+            |r| {
+                let aid_s: String = r.get(1)?;
+                Ok(AuthCredentialRow {
+                    username: r.get(0)?,
+                    account_id: Uuid::parse_str(&aid_s).unwrap_or_else(|_| Uuid::nil()),
+                    salt_hex: r.get(2)?,
+                    password_hash_hex: r.get(3)?,
+                    created_at_ms: r.get(4)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| DomainError::Storage(e.to_string()))
     }
 }

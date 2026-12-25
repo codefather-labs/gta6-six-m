@@ -1,14 +1,16 @@
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        State,
+        Query, State,
     },
-    response::IntoResponse,
+    http::StatusCode,
+    response::{IntoResponse, Response},
     routing::get,
     Router,
 };
 use futures_util::{SinkExt, StreamExt};
-use sixm_protocol::NuiEnvelope;
+use serde::Deserialize;
+use sixm_protocol::{constant_time_eq, NuiEnvelope};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::net::TcpListener;
@@ -33,10 +35,27 @@ impl RunningNuiIpc {
     }
 }
 
+#[derive(Debug, Deserialize, Default)]
+struct NuiQuery {
+    #[serde(default)]
+    token: Option<String>,
+}
+
 async fn ws_handler(
     ws: WebSocketUpgrade,
+    Query(q): Query<NuiQuery>,
     State(hub): State<Arc<NuiIpcHub>>,
-) -> impl IntoResponse {
+) -> Response {
+    // P0: Enforce RP_NUI_IPC_TOKEN if configured in the environment.
+    if let Ok(expected) = std::env::var("RP_NUI_IPC_TOKEN") {
+        if !expected.trim().is_empty() {
+            let provided = q.token.as_deref().unwrap_or("");
+            if !constant_time_eq(provided.as_bytes(), expected.as_bytes()) {
+                return (StatusCode::UNAUTHORIZED, "missing or invalid RP_NUI_IPC_TOKEN")
+                    .into_response();
+            }
+        }
+    }
     ws.on_upgrade(move |socket| handle_nui_socket(socket, hub))
 }
 

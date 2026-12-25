@@ -1,9 +1,12 @@
 use sixm_adapter_vodka::driver::{DirectScarlettEngine, FreeroamBootstrapConfig, RemotePedSlot};
 use sixm_adapter_vodka::events::NativeEventTap;
-use sixm_adapter_vodka::natives::{NativeContext, NativeId, NativeInvoker};
+use sixm_adapter_vodka::natives::{EntityHandle128, NativeContext, NativeId, NativeInvoker};
 use sixm_adapter_vodka::queue::GameTickCommand;
-use sixm_client_core::LocalPlayerSample;
-use sixm_protocol::{DamageEventData, EntityTransform, GameEvent, GameEventKind, Vec3};
+use sixm_client_core::{LocalPlayerSample, RemoteInterpolator, DEFAULT_RENDER_DELAY_MS};
+use sixm_protocol::{
+    DamageEventData, EntityTransform, GameEvent, GameEventKind, PlayerMotionFlags,
+    RemoteEntityState, Vec3,
+};
 use std::ffi::CString;
 use std::sync::{
     atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering},
@@ -135,10 +138,13 @@ async fn direct_scarlett_engine_drives_invincible_freeroam_campaign_filter_and_b
     );
     assert_eq!(engine.observed_scripts().len(), 4);
 
-    // Verify remote ped spawned with real CREATE_PED_WITH_FLAGS handle (777)
+    // Verify remote ped spawned with real CREATE_PED_WITH_FLAGS 128-bit handle (lo=777, hi=0)
     assert!(matches!(
         engine.slot_state(&bot_id),
-        Some(RemotePedSlot::Spawned { handle: 777, .. })
+        Some(RemotePedSlot::Spawned {
+            handle: EntityHandle128 { lo: 777, hi: 0 },
+            ..
+        })
     ));
 
     // 3. Update transform & Despawn
@@ -152,6 +158,9 @@ async fn direct_scarlett_engine_drives_invincible_freeroam_campaign_filter_and_b
         },
         health: 100,
         armor: 25,
+        motion: PlayerMotionFlags::default(),
+        weapon_hash: 0,
+        model_hash: 0,
     }]);
     engine.step_tick_commands(&[GameTickCommand::DespawnRemote { entity_id: bot_id }]);
     assert!(engine.slot_state(&bot_id).is_none());
@@ -490,6 +499,7 @@ async fn compat_spawn_weapon_apparel_and_unknown_event_tap_with_callbacks() {
     use sixm_adapter_vodka::natives::scarlett_1_0_2_1::SCARLETT_1_0_2_1_NATIVES;
     use sixm_protocol::{AdminAction, Vec3};
 
+    std::env::set_var("SIXM_ENABLE_SCRIPT_EVENT_TAP", "1");
     assert_eq!(SCARLETT_1_0_2_1_NATIVES.len(), 97);
 
     let called = std::sync::Arc::new(std::sync::Mutex::new(Vec::<NativeId>::new()));
@@ -660,6 +670,167 @@ async fn compat_spawn_weapon_apparel_and_unknown_event_tap_with_callbacks() {
     maybe_emit_debug_callback(
         "sixm-unknown-event-tap",
         "SixM Catch-All Unknown Game Event Discovery Tap (journal#37) verified: GetNumberOfEvents + GetEventData polled groups 0/1 with deduplication (2 unique raw_game_event entries across 11 ticks)",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn p0_remote_ped_entity_handle_128_abi_weapon_jump_and_interpolation_callback() {
+    struct AbiVerifyInvoker {
+        expected_handle: EntityHandle128,
+        coords_ok: AtomicBool,
+        heading_ok: AtomicBool,
+        velocity_ok: AtomicBool,
+        weapon_ok: AtomicBool,
+        jump_ok: AtomicBool,
+        delete_ok: AtomicBool,
+    }
+
+    impl NativeInvoker for AbiVerifyInvoker {
+        fn invoke(&self, id: NativeId, ctx: &mut NativeContext) -> bool {
+            match id {
+                NativeId::PlayerPedId => ctx.set_return_handle(EntityHandle128 { lo: 1, hi: 2 }),
+                NativeId::HasModelLoaded => ctx.set_return_u64(1),
+                NativeId::CreatePedWithFlags => ctx.set_return_handle(self.expected_handle),
+                NativeId::SetEntityCoordsNoOffset => {
+                    // Verify exact RAGE 9 ABI: [0..2]=EntityHandle128, [2..4]=ScrVec3, [4..7]=bools, [7]=f32(0.0)
+                    let lo = ctx.arg_u64(0);
+                    let hi = ctx.arg_u64(1);
+                    if lo == self.expected_handle.lo
+                        && hi == self.expected_handle.hi
+                        && ctx.raw.arg_count == 8
+                    {
+                        self.coords_ok.store(true, Ordering::SeqCst);
+                    }
+                }
+                NativeId::SetEntityHeading => {
+                    if ctx.arg_u64(0) == self.expected_handle.lo
+                        && ctx.arg_u64(1) == self.expected_handle.hi
+                    {
+                        self.heading_ok.store(true, Ordering::SeqCst);
+                    }
+                }
+                NativeId::SetEntityVelocity => {
+                    if ctx.arg_u64(0) == self.expected_handle.lo
+                        && ctx.arg_u64(1) == self.expected_handle.hi
+                        && ctx.raw.arg_count == 4
+                    {
+                        self.velocity_ok.store(true, Ordering::SeqCst);
+                    }
+                }
+                NativeId::SetCurrentPedWeapon => {
+                    if ctx.arg_u64(0) == self.expected_handle.lo
+                        && ctx.arg_u64(1) == self.expected_handle.hi
+                        && (ctx.arg_u64(2) as u32) == 0x1B06_D571
+                    {
+                        self.weapon_ok.store(true, Ordering::SeqCst);
+                    }
+                }
+                NativeId::TaskJump => {
+                    if ctx.arg_u64(0) == self.expected_handle.lo
+                        && ctx.arg_u64(1) == self.expected_handle.hi
+                    {
+                        self.jump_ok.store(true, Ordering::SeqCst);
+                    }
+                }
+                NativeId::DeleteEntity => {
+                    let ptr = ctx.arg_u64(0) as usize as *const EntityHandle128;
+                    if !ptr.is_null() {
+                        let h = unsafe { *ptr };
+                        if h == self.expected_handle {
+                            self.delete_ok.store(true, Ordering::SeqCst);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            true
+        }
+    }
+
+    let expected_handle = EntityHandle128 {
+        lo: 0xDEAD_BEEF_0000_0777,
+        hi: 0x1122_3344_5566_7788,
+    };
+    let invoker = Arc::new(AbiVerifyInvoker {
+        expected_handle,
+        coords_ok: AtomicBool::new(false),
+        heading_ok: AtomicBool::new(false),
+        velocity_ok: AtomicBool::new(false),
+        weapon_ok: AtomicBool::new(false),
+        jump_ok: AtomicBool::new(false),
+        delete_ok: AtomicBool::new(false),
+    });
+    struct ArcAbi(Arc<AbiVerifyInvoker>);
+    impl NativeInvoker for ArcAbi {
+        fn invoke(&self, id: NativeId, ctx: &mut NativeContext) -> bool {
+            self.0.invoke(id, ctx)
+        }
+    }
+
+    let engine = DirectScarlettEngine::new(ArcAbi(invoker.clone()));
+    let remote_id = Uuid::new_v4();
+    let mut interp = RemoteInterpolator::new(DEFAULT_RENDER_DELAY_MS);
+    let e1 = RemoteEntityState {
+        entity_id: remote_id,
+        display_name: "Lucia".into(),
+        transform: EntityTransform {
+            position: Vec3 { x: 100.0, y: 200.0, z: 10.0 },
+            velocity: Vec3 { x: 5.0, y: 0.0, z: 0.0 },
+            heading: 350.0,
+            on_foot: true,
+            vehicle_id: None,
+            seat_index: None,
+        },
+        health: 100,
+        armor: 50,
+        motion: PlayerMotionFlags {
+            is_running: true,
+            is_jumping: true,
+            ..Default::default()
+        },
+        weapon_hash: 0x1B06_D571,
+        model_hash: 0x072B_3FF4,
+        aim_target: None,
+    };
+    let mut e2 = e1.clone();
+    e2.transform.position.x = 110.0;
+    e2.transform.heading = 10.0;
+
+    interp.push_snapshot(1000, 1000, &e1);
+    interp.push_snapshot(1100, 1100, &e2);
+    let sampled = interp.sample_all(1150);
+    assert_eq!(sampled.len(), 1);
+    assert!((sampled[0].transform.position.x - 105.0).abs() < 1e-4);
+
+    engine.step_tick_commands(&[GameTickCommand::SpawnRemote {
+        entity_id: remote_id,
+        display_name: "Lucia".into(),
+        transform: e1.transform,
+    }]);
+    engine.step_tick_commands(&[GameTickCommand::UpdateRemote {
+        entity_id: remote_id,
+        transform: sampled[0].transform,
+        health: sampled[0].health,
+        armor: sampled[0].armor,
+        motion: sampled[0].motion,
+        weapon_hash: sampled[0].weapon_hash,
+        model_hash: sampled[0].model_hash,
+    }]);
+    engine.step_tick_commands(&[GameTickCommand::DespawnRemote {
+        entity_id: remote_id,
+    }]);
+
+    assert!(invoker.coords_ok.load(Ordering::SeqCst), "SetEntityCoordsNoOffset 128-bit ABI mismatch");
+    assert!(invoker.heading_ok.load(Ordering::SeqCst), "SetEntityHeading 128-bit ABI mismatch");
+    assert!(invoker.velocity_ok.load(Ordering::SeqCst), "SetEntityVelocity 128-bit ABI mismatch");
+    assert!(invoker.weapon_ok.load(Ordering::SeqCst), "SetCurrentPedWeapon 128-bit ABI mismatch");
+    assert!(invoker.jump_ok.load(Ordering::SeqCst), "TaskJump 128-bit ABI mismatch");
+    assert!(invoker.delete_ok.load(Ordering::SeqCst), "DeleteEntity 128-bit ABI mismatch");
+
+    maybe_emit_debug_callback(
+        "sixm-p0-remote-sync",
+        "P0 Todo 1 verified: RemotePedSlot EntityHandle128+ScrVec3 ABI (coords/heading/velocity/weapon/jump/delete), 60Hz+ SnapshotBuffer (100ms delay, 250ms dead-reckoning cap) & motion/weapon/model protocol sync",
     )
     .await;
 }

@@ -100,6 +100,7 @@ async fn client_command_gate_accepts_signed_and_blocks_unsigned_forged_replayed_
                         session_id: Some(sid),
                         session_key_hex: Some(ring.current_key_hex()),
                         key_epoch: ring.current_epoch,
+                        world_environment: None,
                     };
                     let _ = tx
                         .send(Message::Text(serde_json::to_string(&welcome).unwrap().into()))
@@ -197,11 +198,16 @@ async fn client_command_gate_accepts_signed_and_blocks_unsigned_forged_replayed_
                         .send(Message::Text(serde_json::to_string(&m_jump).unwrap().into()))
                         .await;
 
-                    // Collect incoming client security alerts
-                    while let Some(Ok(Message::Text(txt))) = rx.next().await {
-                        if let Ok(ClientMessage::GameEvent(ev)) =
-                            serde_json::from_str::<ClientMessage>(&txt)
-                        {
+                    // Collect incoming client security alerts (supports binary MsgPack & JSON text)
+                    while let Some(Ok(frame)) = rx.next().await {
+                        let parsed = match frame {
+                            Message::Binary(bin) => sixm_protocol::decode_frame::<ClientMessage>(&bin)
+                                .ok()
+                                .map(|(_, _, m)| m),
+                            Message::Text(txt) => serde_json::from_str::<ClientMessage>(&txt).ok(),
+                            _ => None,
+                        };
+                        if let Some(ClientMessage::GameEvent(ev)) = parsed {
                             if ev.event_name() == "client_security_alert" {
                                 alerts_inner.lock().unwrap().push(ev.payload.to_string());
                             }

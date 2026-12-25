@@ -1,4 +1,7 @@
-use sixm_protocol::{AdminAction, EntityTransform, GameEvent, PlayerTelemetrySnapshot, Vec3};
+use sixm_protocol::{
+    AdminAction, EntityTransform, GameEvent, PlayerMotionFlags, PlayerTelemetrySnapshot,
+    RemoteEntityState, RemoteVehicleState, Vec3, WorldEnvironmentState,
+};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -6,6 +9,9 @@ pub struct LocalPlayerSample {
     pub transform: EntityTransform,
     pub health: u16,
     pub armor: u16,
+    pub motion: PlayerMotionFlags,
+    pub weapon_hash: u32,
+    pub model_hash: u32,
 }
 
 impl Default for LocalPlayerSample {
@@ -14,6 +20,9 @@ impl Default for LocalPlayerSample {
             transform: EntityTransform::default(),
             health: 100,
             armor: 0,
+            motion: PlayerMotionFlags::default(),
+            weapon_hash: 0,
+            model_hash: 0,
         }
     }
 }
@@ -33,6 +42,11 @@ pub trait GameBackend: Send + Sync + 'static {
         health: u16,
         armor: u16,
     );
+    /// Richer P0 remote-entity update delivering interpolated transform alongside locomotion flags,
+    /// held weapon hash, and model hash. Defaults to `update_remote_entity` for backwards compatibility.
+    fn update_remote_entity_state(&self, state: &RemoteEntityState) {
+        self.update_remote_entity(state.entity_id, state.transform, state.health, state.armor);
+    }
     fn despawn_remote_entity(&self, entity_id: Uuid);
     fn set_nui_focus(&self, has_focus: bool, has_cursor: bool);
     fn show_native_notification(&self, text: &str);
@@ -55,4 +69,10 @@ pub trait GameBackend: Send + Sync + 'static {
 
     /// Executes an authoritative server-dispatched `AdminAction` on the local game adapter.
     fn execute_admin_action(&self, _action: AdminAction) {}
+
+    /// Synchronizes nearby networked vehicles (spawn/interpolate/occupants/despawn) on the adapter.
+    fn sync_remote_vehicles(&self, _vehicles: &[RemoteVehicleState]) {}
+
+    /// Applies authoritative server world clock & weather (`WorldEnvironmentState`).
+    fn apply_world_environment(&self, _env: &WorldEnvironmentState) {}
 }

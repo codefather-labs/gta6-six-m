@@ -211,6 +211,15 @@ impl BanRegistry {
         Self::default()
     }
 
+    pub fn load_initial(&self, records: Vec<BanRecord>) {
+        let mut guard = self.records.write().unwrap();
+        for rec in records {
+            if !guard.iter().any(|b| b.ban_id == rec.ban_id) {
+                guard.push(rec);
+            }
+        }
+    }
+
     pub fn add_ban(&self, rec: BanRecord) -> BanRecord {
         let mut guard = self.records.write().unwrap();
         // Avoid duplicate active ban for same account/username

@@ -23,6 +23,9 @@ pub struct VodkaRemoteMirror {
     pub transform: EntityTransform,
     pub health: u16,
     pub armor: u16,
+    pub motion: sixm_protocol::PlayerMotionFlags,
+    pub weapon_hash: u32,
+    pub model_hash: u32,
 }
 
 /// Swappable `GameBackend` implementation for `Game/game_scarlett_master.exe` under VODKA.
@@ -134,6 +137,9 @@ impl VodkaGameBackend {
                             transform: *transform,
                             health: 100,
                             armor: 0,
+                            motion: sixm_protocol::PlayerMotionFlags::default(),
+                            weapon_hash: 0,
+                            model_hash: 0,
                         },
                     );
                 }
@@ -142,11 +148,17 @@ impl VodkaGameBackend {
                     transform,
                     health,
                     armor,
+                    motion,
+                    weapon_hash,
+                    model_hash,
                 } => {
                     if let Some(ent) = self.remotes.write().unwrap().get_mut(entity_id) {
                         ent.transform = *transform;
                         ent.health = *health;
                         ent.armor = *armor;
+                        ent.motion = *motion;
+                        ent.weapon_hash = *weapon_hash;
+                        ent.model_hash = *model_hash;
                     }
                 }
                 GameTickCommand::DespawnRemote { entity_id } => {
@@ -169,7 +181,9 @@ impl VodkaGameBackend {
                         sample.transform.heading = *h;
                     }
                 }
-                GameTickCommand::AdminAction(_) => {}
+                GameTickCommand::AdminAction(_)
+                | GameTickCommand::SyncVehicles(_)
+                | GameTickCommand::ApplyWorldEnvironment(_) => {}
             }
         }
         if self
@@ -220,6 +234,18 @@ impl GameBackend for VodkaGameBackend {
         self.queue.push_update(entity_id, transform, health, armor);
     }
 
+    fn update_remote_entity_state(&self, state: &sixm_protocol::RemoteEntityState) {
+        self.queue.push_update_full(
+            state.entity_id,
+            state.transform,
+            state.health,
+            state.armor,
+            state.motion,
+            state.weapon_hash,
+            state.model_hash,
+        );
+    }
+
     fn despawn_remote_entity(&self, entity_id: Uuid) {
         self.queue.push_despawn(entity_id);
     }
@@ -256,5 +282,13 @@ impl GameBackend for VodkaGameBackend {
 
     fn execute_admin_action(&self, action: sixm_protocol::AdminAction) {
         self.queue.push_admin_action(action);
+    }
+
+    fn sync_remote_vehicles(&self, vehicles: &[sixm_protocol::RemoteVehicleState]) {
+        self.queue.push_sync_vehicles(vehicles.to_vec());
+    }
+
+    fn apply_world_environment(&self, env: &sixm_protocol::WorldEnvironmentState) {
+        self.queue.push_world_environment(env.clone());
     }
 }

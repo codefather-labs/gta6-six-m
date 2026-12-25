@@ -53,6 +53,7 @@ async fn two_mock_clients_sync_via_server_and_drive_nui_ipc() {
             },
             health: 100,
             armor: 50,
+            ..Default::default()
         },
     ));
     let backend2 = Arc::new(MockGameBackend::new(
@@ -66,6 +67,7 @@ async fn two_mock_clients_sync_via_server_and_drive_nui_ipc() {
             },
             health: 100,
             armor: 25,
+            ..Default::default()
         },
     ));
 
@@ -246,12 +248,19 @@ async fn mock_game_events_flow_from_backend_to_server_and_nui_with_callback() {
     let srv_task = tokio::spawn(async move {
         if let Ok((stream, _)) = listener.accept().await {
             if let Ok(mut ws) = accept_async(stream).await {
-                while let Some(Ok(Message::Text(txt))) = ws.next().await {
-                    match serde_json::from_str::<ClientMessage>(&txt) {
-                        Ok(ClientMessage::GameEvent(ev)) => {
+                while let Some(Ok(frame)) = ws.next().await {
+                    let parsed = match frame {
+                        Message::Binary(bin) => sixm_protocol::decode_frame::<ClientMessage>(&bin)
+                            .ok()
+                            .map(|(_, _, m)| m),
+                        Message::Text(txt) => serde_json::from_str::<ClientMessage>(&txt).ok(),
+                        _ => None,
+                    };
+                    match parsed {
+                        Some(ClientMessage::GameEvent(ev)) => {
                             srv_events.lock().unwrap().push(ev);
                         }
-                        Ok(ClientMessage::UpdateTelemetry(snap)) => {
+                        Some(ClientMessage::UpdateTelemetry(snap)) => {
                             srv_telemetry.lock().unwrap().push(snap);
                         }
                         _ => {}
@@ -272,6 +281,7 @@ async fn mock_game_events_flow_from_backend_to_server_and_nui_with_callback() {
             },
             health: 100,
             armor: 50,
+            ..Default::default()
         },
     ));
 

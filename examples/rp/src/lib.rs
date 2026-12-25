@@ -12,7 +12,7 @@ pub use models::{Account, Character, CurrencyKind, Inventory, InventoryItem, Led
 pub use resources::{ResourceBus, ResourceEvent};
 pub use service::RpDomainService;
 pub use spatial::SpatialGrid;
-pub use storage::{SqliteStorage, StoragePort};
+pub use storage::{AuthCredentialRow, PersistedBanRow, SqliteStorage, StoragePort};
 
 #[cfg(test)]
 mod tests {

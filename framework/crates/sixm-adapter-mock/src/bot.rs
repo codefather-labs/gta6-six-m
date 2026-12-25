@@ -55,6 +55,7 @@ pub fn orbit_transform(center: Vec3, radius: f32, angle_rad: f32, angular_speed:
         heading,
         on_foot: true,
         vehicle_id: None,
+        seat_index: None,
     }
 }
 
@@ -140,6 +141,7 @@ pub async fn spawn_bot_swarm(cfg: BotSwarmConfig) -> Result<BotSwarm, ClientErro
                 transform: initial_tf,
                 health: 100,
                 armor: 25,
+                ..Default::default()
             },
         ));
         let handle = start_client_runtime(
@@ -193,6 +195,7 @@ pub async fn spawn_bot_swarm(cfg: BotSwarmConfig) -> Result<BotSwarm, ClientErro
                     transform: tf,
                     health: 100,
                     armor: 25,
+                    ..Default::default()
                 });
                 ticks += 1;
                 if emit_chat && ticks == 40 {

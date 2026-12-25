@@ -67,6 +67,7 @@ async fn three_orbiting_bots_sync_to_local_player_in_world_snapshot() {
             },
             health: 100,
             armor: 50,
+            ..Default::default()
         },
     ));
     let local_client = start_client_runtime(

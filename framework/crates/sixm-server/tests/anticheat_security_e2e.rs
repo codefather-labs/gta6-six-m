@@ -387,6 +387,10 @@ async fn con8_async_anticheat_and_dynamic_key_rotation_attack_simulation_e2e() {
                 },
                 health: 100,
                 armor: 0,
+                motion: Default::default(),
+                weapon_hash: 0,
+                model_hash: 0,
+                aim_target: None,
             })
             .unwrap()
             .into(),

@@ -3,9 +3,11 @@ pub mod nui_host;
 pub mod vodka;
 
 pub use launcher_api::{
-    build_launcher_router, launcher_button_manifest, spawn_launcher_ui_server,
-    LauncherActionRequest, LauncherActionResponse, LauncherButtonSpec, LauncherRuntimeState,
-    LauncherUiConfig, LauncherUiState, RunningLauncherUi,
+    build_launcher_router, launcher_button_manifest, load_persisted_launcher_config,
+    persisted_launcher_config_path, save_persisted_launcher_config, spawn_launcher_ui_server,
+    write_vodka_sidecar_ini, LauncherActionRequest, LauncherActionResponse, LauncherButtonSpec,
+    LauncherRuntimeState, LauncherUiConfig, LauncherUiState, PersistedLauncherConfig,
+    RunningLauncherUi,
 };
 pub use nui_host::{spawn_nui_host, LauncherConfigResponse, NuiHostConfig, RunningNuiHost};
 pub use vodka::{

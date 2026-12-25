@@ -164,6 +164,8 @@ pub struct EntityTransform {
     pub heading: f32,
     pub on_foot: bool,
     pub vehicle_id: Option<u64>,
+    #[serde(default)]
+    pub seat_index: Option<i8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -222,6 +224,60 @@ pub struct RemoteEntityState {
     pub transform: EntityTransform,
     pub health: u16,
     pub armor: u16,
+    #[serde(default)]
+    pub motion: PlayerMotionFlags,
+    #[serde(default)]
+    pub weapon_hash: u32,
+    #[serde(default)]
+    pub model_hash: u32,
+    #[serde(default)]
+    pub aim_target: Option<Vec3>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RemoteVehicleState {
+    pub net_id: u64,
+    pub model_hash: u32,
+    pub position: Vec3,
+    pub velocity: Vec3,
+    pub heading: f32,
+    #[serde(default)]
+    pub driver_entity_id: Option<Uuid>,
+    #[serde(default)]
+    pub occupants: Vec<(i8, Uuid)>,
+    #[serde(default)]
+    pub primary_color: Option<i32>,
+    #[serde(default)]
+    pub secondary_color: Option<i32>,
+}
+
+fn default_time_scale() -> f32 {
+    1.0
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorldEnvironmentState {
+    pub hours: u8,
+    pub minutes: u8,
+    pub seconds: u8,
+    pub weather: String,
+    #[serde(default = "default_time_scale")]
+    pub time_scale: f32,
+    #[serde(default)]
+    pub paused: bool,
+}
+
+impl Default for WorldEnvironmentState {
+    fn default() -> Self {
+        Self {
+            hours: 12,
+            minutes: 0,
+            seconds: 0,
+            weather: "EXTRASUNNY".into(),
+            time_scale: 1.0,
+            paused: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -229,6 +285,8 @@ pub struct WorldSnapshot {
     pub tick: u64,
     pub server_time_ms: i64,
     pub entities: Vec<RemoteEntityState>,
+    #[serde(default)]
+    pub vehicles: Vec<RemoteVehicleState>,
 }
 
 /// Core gamemode-agnostic lifecycle & gameplay callback kinds (CON-6).
@@ -527,8 +585,17 @@ pub enum ClientMessage {
         transform: EntityTransform,
         health: u16,
         armor: u16,
+        #[serde(default)]
+        motion: PlayerMotionFlags,
+        #[serde(default)]
+        weapon_hash: u32,
+        #[serde(default)]
+        model_hash: u32,
+        #[serde(default)]
+        aim_target: Option<Vec3>,
     },
     UpdateTelemetry(PlayerTelemetrySnapshot),
+    UpdateVehicle(RemoteVehicleState),
     SendChat {
         text: String,
     },
@@ -683,7 +750,12 @@ pub enum ServerMessage {
         session_key_hex: Option<String>,
         #[serde(default)]
         key_epoch: u32,
+        /// Authoritative world clock & weather on connect (P0).
+        #[serde(default)]
+        world_environment: Option<WorldEnvironmentState>,
     },
+    /// Authoritative world clock & weather broadcast to all sessions (P0).
+    WorldEnvironment(WorldEnvironmentState),
     /// CON-8: Dynamic per-session key rotation notification.
     KeyRotate {
         key_epoch: u32,
@@ -810,9 +882,14 @@ mod tests {
                 heading: 90.0,
                 on_foot: true,
                 vehicle_id: None,
+                seat_index: None,
             },
             health: 100,
             armor: 50,
+            motion: PlayerMotionFlags::default(),
+            weapon_hash: 0,
+            model_hash: 0,
+            aim_target: None,
         }
     }
 

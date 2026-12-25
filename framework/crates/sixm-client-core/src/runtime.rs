@@ -1,16 +1,17 @@
 use crate::backend::GameBackend;
-use crate::interpolation::interpolate_transform;
+use crate::interpolation::RemoteInterpolator;
 use crate::ipc::{spawn_nui_ipc, NuiIpcHub, RunningNuiIpc};
 use futures_util::{SinkExt, StreamExt};
 use sixm_protocol::{
-    canonical_admin_action_payload, canonical_teleport_payload, hex_decode_32, AdminAction,
-    CharacterDto, ClientMessage, CommandAuthProof, CommandVerifyError, EntityTransform, GameEvent,
-    GameEventKind, InventoryDto, NuiEnvelope, RemoteEntityState, ServerMessage, SessionKeyRing,
-    Vec3, CMD_KIND_ADMIN_ACTION, CMD_KIND_TELEPORT, PROTOCOL_VERSION,
+    canonical_admin_action_payload, canonical_teleport_payload, decode_frame, encode_frame,
+    hex_decode_32, AdminAction, CharacterDto, ClientMessage, CommandAuthProof, CommandVerifyError,
+    FrameCodec, GameEvent, GameEventKind, InventoryDto, NuiEnvelope, RemoteEntityState,
+    RemoteVehicleState, ServerMessage, SessionKeyRing, Vec3, WorldEnvironmentState,
+    CMD_KIND_ADMIN_ACTION, CMD_KIND_TELEPORT, PROTOCOL_VERSION,
 };
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use tokio::sync::{broadcast, mpsc};
@@ -45,6 +46,11 @@ pub struct ClientSnapshotState {
     pub active_character: Option<CharacterDto>,
     pub inventory: Option<InventoryDto>,
     pub remote_entities: HashMap<Uuid, RemoteEntityState>,
+    pub remote_vehicles: HashMap<u64, RemoteVehicleState>,
+    pub world_environment: Option<WorldEnvironmentState>,
+    pub ping_ms: u32,
+    pub pong_count: u64,
+    pub reconnect_count: u32,
 }
 
 /// CON-8 Client-side Cryptographic Command Gate.
@@ -191,8 +197,7 @@ pub async fn start_client_runtime<B: GameBackend>(
     let nui_ipc = spawn_nui_ipc(&config.nui_ipc_bind, hub).await?;
     let nui_ipc_addr = nui_ipc.addr;
 
-    let (ws_stream, _) = connect_async(&config.server_ws_url).await?;
-    let (mut ws_tx, mut ws_rx) = ws_stream.split();
+    let (initial_ws_stream, _) = connect_async(&config.server_ws_url).await?;
 
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<ClientMessage>();
     let state = Arc::new(RwLock::new(ClientSnapshotState {
@@ -225,35 +230,65 @@ pub async fn start_client_runtime<B: GameBackend>(
     let _ = cmd_tx.send(ClientMessage::GameEvent(start_event));
 
     // Periodic local player transform & GameBackend event pump -> sixm-server + NUI IPC
+    // Plus 60Hz smooth RemoteInterpolator sampling into GameBackend.
+    let interpolator = Arc::new(Mutex::new(RemoteInterpolator::default()));
     let sync_backend = backend.clone();
     let sync_state = state.clone();
     let sync_tx = cmd_tx.clone();
     let sync_nui_tx = nui_outbound_tx.clone();
-    let interval_ms = (1000 / config.transform_sync_hz.max(1) as u64).max(20);
+    let sync_interp = interpolator.clone();
+    let interval_ms = (1000 / config.transform_sync_hz.max(1) as u64).max(16);
     let sync_task = tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(std::time::Duration::from_millis(interval_ms));
+        let mut net_ticker = tokio::time::interval(std::time::Duration::from_millis(interval_ms));
+        let mut render_ticker = tokio::time::interval(std::time::Duration::from_millis(16));
         let mut sync_tick: u64 = 0;
         loop {
-            ticker.tick().await;
-            sync_tick = sync_tick.wrapping_add(1);
-            for ev in sync_backend.drain_events() {
-                let _ = sync_nui_tx.send(NuiEnvelope::GameEvent { event: ev.clone() });
-                let _ = sync_tx.send(ClientMessage::GameEvent(ev));
-            }
-            // Stream rich PlayerTelemetrySnapshot at ~5Hz (every 4th 20Hz tick) regardless of character selection
-            if sync_tick == 1 || sync_tick % 4 == 0 {
-                if let Some(telemetry) = sync_backend.read_local_telemetry() {
-                    let _ = sync_tx.send(ClientMessage::UpdateTelemetry(telemetry));
+            tokio::select! {
+                _ = render_ticker.tick() => {
+                    let sampled = {
+                        let guard = sync_interp.lock().unwrap();
+                        if guard.is_empty() {
+                            Vec::new()
+                        } else {
+                            guard.sample_all(now_unix_ms())
+                        }
+                    };
+                    for ent in sampled {
+                        sync_backend.update_remote_entity_state(&ent);
+                    }
                 }
-            }
-            let has_char = sync_state.read().unwrap().active_character.is_some();
-            if has_char {
-                let sample = sync_backend.read_local_player();
-                let _ = sync_tx.send(ClientMessage::UpdateTransform {
-                    transform: sample.transform,
-                    health: sample.health,
-                    armor: sample.armor,
-                });
+                _ = net_ticker.tick() => {
+                    let (is_connected, has_char) = {
+                        let st = sync_state.read().unwrap();
+                        (st.connected, st.active_character.is_some())
+                    };
+                    if !is_connected {
+                        continue;
+                    }
+                    sync_tick = sync_tick.wrapping_add(1);
+                    for ev in sync_backend.drain_events() {
+                        let _ = sync_nui_tx.send(NuiEnvelope::GameEvent { event: ev.clone() });
+                        let _ = sync_tx.send(ClientMessage::GameEvent(ev));
+                    }
+                    // Stream rich PlayerTelemetrySnapshot at ~5Hz (every 4th 20Hz tick) regardless of character selection
+                    if sync_tick == 1 || sync_tick % 4 == 0 {
+                        if let Some(telemetry) = sync_backend.read_local_telemetry() {
+                            let _ = sync_tx.send(ClientMessage::UpdateTelemetry(telemetry));
+                        }
+                    }
+                    if has_char {
+                        let sample = sync_backend.read_local_player();
+                        let _ = sync_tx.send(ClientMessage::UpdateTransform {
+                            transform: sample.transform,
+                            health: sample.health,
+                            armor: sample.armor,
+                            motion: sample.motion,
+                            weapon_hash: sample.weapon_hash,
+                            model_hash: sample.model_hash,
+                            aim_target: None,
+                        });
+                    }
+                }
             }
         }
     });
@@ -262,58 +297,156 @@ pub async fn start_client_runtime<B: GameBackend>(
     let net_state = state.clone();
     let net_nui_tx = nui_outbound_tx.clone();
     let net_cmd_tx = cmd_tx.clone();
+    let net_interp = interpolator.clone();
+    let reconnect_url = config.server_ws_url.clone();
+    let reconnect_user = config.username.clone();
+    let reconnect_token = config.token.clone();
 
     let net_task = tokio::spawn(async move {
-        let mut prev_transforms: HashMap<Uuid, EntityTransform> = HashMap::new();
-        let mut verifier = SessionCommandVerifier::default();
+        let mut active_stream = Some(initial_ws_stream);
+        let mut backoff_ms: u64 = 500;
+        let mut ping_nonce: u64 = 0;
+
         loop {
-            tokio::select! {
-                Some(out_msg) = cmd_rx.recv() => {
-                    if let Ok(txt) = serde_json::to_string(&out_msg) {
-                        if ws_tx.send(Message::Text(txt.into())).await.is_err() {
-                            break;
+            let ws_stream = match active_stream.take() {
+                Some(s) => s,
+                None => {
+                    tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
+                    match connect_async(&reconnect_url).await {
+                        Ok((stream, _)) => {
+                            backoff_ms = 500;
+                            let prev_char_id = {
+                                let mut st = net_state.write().unwrap();
+                                st.connected = true;
+                                st.reconnect_count = st.reconnect_count.saturating_add(1);
+                                st.active_character.as_ref().map(|c| c.id)
+                            };
+                            let _ = net_cmd_tx.send(ClientMessage::Hello {
+                                protocol_version: PROTOCOL_VERSION,
+                                adapter_name: net_backend.adapter_name().to_string(),
+                                build_tag: net_backend.build_tag().to_string(),
+                            });
+                            let _ = net_cmd_tx.send(ClientMessage::Authenticate {
+                                username: reconnect_user.clone(),
+                                token: reconnect_token.clone(),
+                            });
+                            if let Some(cid) = prev_char_id {
+                                let _ = net_cmd_tx.send(ClientMessage::SelectCharacter {
+                                    character_id: cid,
+                                });
+                            }
+                            stream
+                        }
+                        Err(_) => {
+                            backoff_ms = (backoff_ms.saturating_mul(2)).min(15_000);
+                            continue;
                         }
                     }
                 }
-                Some(nui_msg) = nui_inbound_rx.recv() => {
-                    match nui_msg {
-                        NuiEnvelope::SubmitChat { text } => {
-                            let _ = net_cmd_tx.send(ClientMessage::SendChat { text });
-                        }
-                        NuiEnvelope::RequestSelectCharacter { character_id } => {
-                            let _ = net_cmd_tx.send(ClientMessage::SelectCharacter { character_id });
-                        }
-                        NuiEnvelope::RequestCreateCharacter { first_name, last_name } => {
-                            let _ = net_cmd_tx.send(ClientMessage::CreateCharacter { first_name, last_name });
-                        }
-                        NuiEnvelope::SetFocus { has_focus, has_cursor } => {
-                            net_backend.set_nui_focus(has_focus, has_cursor);
-                        }
-                        _ => {}
-                    }
-                }
-                incoming = ws_rx.next() => {
-                    match incoming {
-                        Some(Ok(Message::Text(txt))) => {
-                            if let Ok(smsg) = serde_json::from_str::<ServerMessage>(&txt) {
-                                apply_server_message(
-                                    smsg,
-                                    &net_backend,
-                                    &net_state,
-                                    &net_nui_tx,
-                                    &net_cmd_tx,
-                                    &mut prev_transforms,
-                                    &mut verifier,
-                                );
+            };
+
+            let (mut ws_tx, mut ws_rx) = ws_stream.split();
+            let mut verifier = SessionCommandVerifier::default();
+            let mut ping_ticker = tokio::time::interval(std::time::Duration::from_secs(2));
+            let mut pending_ping: Option<(u64, i64)> = None;
+
+            loop {
+                tokio::select! {
+                    _ = ping_ticker.tick() => {
+                        ping_nonce = ping_nonce.wrapping_add(1);
+                        pending_ping = Some((ping_nonce, now_unix_ms()));
+                        let ping_msg = ClientMessage::Ping { nonce: ping_nonce };
+                        if let Ok(bytes) = encode_frame(&ping_msg, FrameCodec::MsgPack) {
+                            if ws_tx.send(Message::Binary(bytes.into())).await.is_err() {
+                                break;
                             }
                         }
-                        Some(Ok(Message::Close(_))) | None => break,
-                        _ => {}
+                    }
+                    Some(out_msg) = cmd_rx.recv() => {
+                        if let Ok(bytes) = encode_frame(&out_msg, FrameCodec::MsgPack) {
+                            if ws_tx.send(Message::Binary(bytes.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Some(nui_msg) = nui_inbound_rx.recv() => {
+                        match nui_msg {
+                            NuiEnvelope::SubmitChat { text } => {
+                                let _ = net_cmd_tx.send(ClientMessage::SendChat { text });
+                            }
+                            NuiEnvelope::RequestSelectCharacter { character_id } => {
+                                let _ = net_cmd_tx.send(ClientMessage::SelectCharacter { character_id });
+                            }
+                            NuiEnvelope::RequestCreateCharacter { first_name, last_name } => {
+                                let _ = net_cmd_tx.send(ClientMessage::CreateCharacter { first_name, last_name });
+                            }
+                            NuiEnvelope::SetFocus { has_focus, has_cursor } => {
+                                net_backend.set_nui_focus(has_focus, has_cursor);
+                            }
+                            _ => {}
+                        }
+                    }
+                    incoming = ws_rx.next() => {
+                        let parsed = match incoming {
+                            Some(Ok(Message::Binary(bin))) => {
+                                decode_frame::<ServerMessage>(&bin).ok().map(|(_, _, m)| m)
+                            }
+                            Some(Ok(Message::Text(txt))) => {
+                                serde_json::from_str::<ServerMessage>(&txt).ok()
+                            }
+                            Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                            _ => None,
+                        };
+                        if let Some(smsg) = parsed {
+                            if let ServerMessage::Pong { nonce, .. } = &smsg {
+                                let now = now_unix_ms();
+                                let rtt = match pending_ping {
+                                    Some((pn, sent)) if pn == *nonce => {
+                                        now.saturating_sub(sent).clamp(0, u32::MAX as i64) as u32
+                                    }
+                                    _ => 0,
+                                };
+                                {
+                                    let mut st = net_state.write().unwrap();
+                                    st.ping_ms = if st.pong_count == 0 {
+                                        rtt
+                                    } else {
+                                        ((st.ping_ms as f32) * 0.7 + (rtt as f32) * 0.3).round()
+                                            as u32
+                                    };
+                                    st.pong_count = st.pong_count.saturating_add(1);
+                                }
+                                push_hud_state(&net_backend, &net_state, &net_nui_tx);
+                                continue;
+                            }
+                            apply_server_message(
+                                smsg,
+                                &net_backend,
+                                &net_state,
+                                &net_nui_tx,
+                                &net_cmd_tx,
+                                &net_interp,
+                                &mut verifier,
+                            );
+                        }
                     }
                 }
             }
+
+            // Disconnected: clear all stale remote entities & vehicles before auto-reconnect backoff
+            let stale_ids: Vec<Uuid> = {
+                let mut st = net_state.write().unwrap();
+                st.connected = false;
+                st.remote_vehicles.clear();
+                st.remote_entities.drain().map(|(id, _)| id).collect()
+            };
+            net_interp.lock().unwrap().clear();
+            for id in stale_ids {
+                net_backend.despawn_remote_entity(id);
+            }
+            net_backend.sync_remote_vehicles(&[]);
+            push_hud_state(&net_backend, &net_state, &net_nui_tx);
         }
-        net_state.write().unwrap().connected = false;
     });
 
     Ok(ClientRuntimeHandle {
@@ -340,7 +473,7 @@ fn push_hud_state<B: GameBackend>(
         character: st.active_character.clone(),
         inventory: st.inventory.clone(),
         nearby_count: st.remote_entities.len(),
-        ping_ms: 0,
+        ping_ms: st.ping_ms,
     });
 }
 
@@ -350,7 +483,7 @@ fn apply_server_message<B: GameBackend>(
     state: &Arc<RwLock<ClientSnapshotState>>,
     nui_tx: &broadcast::Sender<NuiEnvelope>,
     cmd_tx: &mpsc::UnboundedSender<ClientMessage>,
-    prev_transforms: &mut HashMap<Uuid, EntityTransform>,
+    interpolator: &Arc<Mutex<RemoteInterpolator>>,
     verifier: &mut SessionCommandVerifier,
 ) {
     match msg {
@@ -359,11 +492,20 @@ fn apply_server_message<B: GameBackend>(
             session_id,
             session_key_hex,
             key_epoch,
+            world_environment,
             ..
         } => {
             verifier.install_welcome(session_id, session_key_hex.as_deref(), key_epoch);
+            if let Some(env) = world_environment {
+                backend.apply_world_environment(&env);
+                state.write().unwrap().world_environment = Some(env);
+            }
             backend.show_native_notification(&format!("Connected to {server_name}"));
             push_hud_state(backend, state, nui_tx);
+        }
+        ServerMessage::WorldEnvironment(env) => {
+            backend.apply_world_environment(&env);
+            state.write().unwrap().world_environment = Some(env);
         }
         ServerMessage::KeyRotate {
             key_epoch,
@@ -408,6 +550,7 @@ fn apply_server_message<B: GameBackend>(
             push_hud_state(backend, state, nui_tx);
         }
         ServerMessage::WorldSnapshot(snap) => {
+            let local_now = now_unix_ms();
             let incoming_ids: HashSet<Uuid> = snap.entities.iter().map(|e| e.entity_id).collect();
             let to_despawn: Vec<Uuid> = {
                 let st = state.read().unwrap();
@@ -417,9 +560,14 @@ fn apply_server_message<B: GameBackend>(
                     .filter(|id| !incoming_ids.contains(id))
                     .collect()
             };
+            {
+                let mut interp = interpolator.lock().unwrap();
+                for id in &to_despawn {
+                    interp.remove(id);
+                }
+            }
             for id in to_despawn {
                 backend.despawn_remote_entity(id);
-                prev_transforms.remove(&id);
                 state.write().unwrap().remote_entities.remove(&id);
             }
 
@@ -429,30 +577,33 @@ fn apply_server_message<B: GameBackend>(
                     .unwrap()
                     .remote_entities
                     .contains_key(&entity.entity_id);
-                let smoothed = match prev_transforms.get(&entity.entity_id) {
-                    Some(prev) => interpolate_transform(prev, &entity.transform, 0.5),
-                    None => entity.transform,
-                };
-                prev_transforms.insert(entity.entity_id, entity.transform);
+                {
+                    let mut interp = interpolator.lock().unwrap();
+                    interp.push_snapshot(snap.server_time_ms, local_now, &entity);
+                }
                 if is_new {
                     backend.spawn_remote_entity(
                         entity.entity_id,
                         &entity.display_name,
-                        smoothed,
+                        entity.transform,
                     );
                 } else {
-                    backend.update_remote_entity(
-                        entity.entity_id,
-                        smoothed,
-                        entity.health,
-                        entity.armor,
-                    );
+                    backend.update_remote_entity_state(&entity);
                 }
                 state
                     .write()
                     .unwrap()
                     .remote_entities
                     .insert(entity.entity_id, entity);
+            }
+            // Sync networked vehicles in snapshot (P0)
+            backend.sync_remote_vehicles(&snap.vehicles);
+            {
+                let mut st = state.write().unwrap();
+                st.remote_vehicles.clear();
+                for v in snap.vehicles {
+                    st.remote_vehicles.insert(v.net_id, v);
+                }
             }
             push_hud_state(backend, state, nui_tx);
         }

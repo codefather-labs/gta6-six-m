@@ -27,13 +27,20 @@ fn default_true() -> bool {
 pub struct ServerConfig {
     pub server_name: String,
     pub bind_addr: String,
+    pub max_players: usize,
     pub tick_rate_hz: u16,
     pub spatial_cell_size: f32,
     pub default_spawn: Vec3,
     pub default_spawn_heading: f32,
     pub auto_teleport_on_idle: bool,
     pub ambient_sync_mode: AmbientSyncMode,
+    pub default_weather: String,
+    pub time_scale: f32,
     pub db_path: Option<String>,
+    /// P0: When true, `Authenticate` requires a valid HMAC-signed token from `/api/auth/login` or `/api/auth/register`.
+    pub require_player_auth: bool,
+    /// P0: HMAC-SHA256 secret used to sign & verify player session tokens.
+    pub auth_signing_secret: String,
     /// Strictly opt-in debug mode (`MULTITOOL_DEBUG_MODE=1`, default false).
     pub debug_mode: bool,
     /// Strictly opt-in step-debug breakpoints (`MULTITOOL_STEP_DEBUG=1`, default false).
@@ -53,6 +60,7 @@ impl Default for ServerConfig {
         Self {
             server_name: "GTA VI RP Framework Server".into(),
             bind_addr: "127.0.0.1:7777".into(),
+            max_players: 64,
             tick_rate_hz: 20,
             spatial_cell_size: 150.0,
             default_spawn: Vec3 {
@@ -65,7 +73,11 @@ impl Default for ServerConfig {
             // never stalls GTA VI's initial scene transition (journal#95). Opt-in via RP_AUTO_TELEPORT_ON_IDLE=1.
             auto_teleport_on_idle: false,
             ambient_sync_mode: AmbientSyncMode::LocalOnly,
+            default_weather: "EXTRASUNNY".into(),
+            time_scale: 1.0,
             db_path: None,
+            require_player_auth: false,
+            auth_signing_secret: "sixm-dev-auth-signing-secret-change-in-prod".into(),
             debug_mode: false,
             step_debug: false,
             debug_token: "dev-debug-token".into(),
@@ -77,8 +89,119 @@ impl Default for ServerConfig {
 }
 
 impl ServerConfig {
+    /// Parses a standalone `server.toml` configuration file (flat or sectioned `key = value` format).
+    pub fn apply_toml_str(&mut self, raw: &str) {
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('[') {
+                continue;
+            }
+            let Some((k, v_raw)) = trimmed.split_once('=') else {
+                continue;
+            };
+            let key = k.trim();
+            // Strip inline comments outside quotes and unquote strings
+            let v_trimmed = v_raw.trim();
+            let val = if let Some(stripped) = v_trimmed.strip_prefix('"') {
+                stripped.split('"').next().unwrap_or("").to_string()
+            } else {
+                v_trimmed
+                    .split('#')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_string()
+            };
+            match key {
+                "server_name" => self.server_name = val,
+                "bind_addr" => self.bind_addr = val,
+                "max_players" => {
+                    if let Ok(n) = val.parse::<usize>() {
+                        self.max_players = n.clamp(1, 2048);
+                    }
+                }
+                "tick_rate_hz" => {
+                    if let Ok(hz) = val.parse::<u16>() {
+                        self.tick_rate_hz = hz.clamp(1, 60);
+                    }
+                }
+                "db_path" => {
+                    if !val.is_empty() {
+                        self.db_path = Some(val);
+                    }
+                }
+                "admin_token" => {
+                    if !val.is_empty() {
+                        self.admin_token = Some(val);
+                    }
+                }
+                "require_admin_auth" => {
+                    self.require_admin_auth = val.eq_ignore_ascii_case("true") || val == "1";
+                }
+                "require_player_auth" => {
+                    self.require_player_auth = val.eq_ignore_ascii_case("true") || val == "1";
+                }
+                "auth_signing_secret" => {
+                    if !val.is_empty() {
+                        self.auth_signing_secret = val;
+                    }
+                }
+                "default_weather" => {
+                    if !val.is_empty() {
+                        self.default_weather = val.to_ascii_uppercase();
+                    }
+                }
+                "time_scale" => {
+                    if let Ok(ts) = val.parse::<f32>() {
+                        if ts.is_finite() && ts >= 0.0 {
+                            self.time_scale = ts;
+                        }
+                    }
+                }
+                "ambient_sync_mode" => {
+                    if let Some(m) = AmbientSyncMode::from_str_opt(&val) {
+                        self.ambient_sync_mode = m;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub fn from_env_and_file() -> Self {
+        let mut cfg = Self::default();
+        let config_path = std::env::var("SIXM_SERVER_CONFIG")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "server.toml".into());
+        if let Ok(raw) = std::fs::read_to_string(&config_path) {
+            cfg.apply_toml_str(&raw);
+        }
+        cfg.apply_env_overrides();
+        cfg
+    }
+
     pub fn from_env() -> Self {
         let mut cfg = Self::default();
+        cfg.apply_env_overrides();
+        cfg
+    }
+
+    fn apply_env_overrides(&mut self) {
+        let cfg = self;
+        if let Ok(v) = std::env::var("RP_MAX_PLAYERS") {
+            if let Ok(n) = v.parse::<usize>() {
+                cfg.max_players = n.clamp(1, 2048);
+            }
+        }
+        if let Ok(v) = std::env::var("SIXM_REQUIRE_PLAYER_AUTH") {
+            cfg.require_player_auth = v == "1" || v.eq_ignore_ascii_case("true");
+        }
+        if let Ok(v) = std::env::var("SIXM_AUTH_SECRET") {
+            if !v.trim().is_empty() {
+                cfg.auth_signing_secret = v;
+            }
+        }
         if let Ok(v) = std::env::var("RP_SERVER_NAME") {
             cfg.server_name = v;
         }
@@ -159,6 +282,5 @@ impl ServerConfig {
             .filter(|s| !s.trim().is_empty());
         cfg.require_admin_auth =
             std::env::var("SIXM_DEV_NO_ADMIN_AUTH").unwrap_or_default() != "1";
-        cfg
     }
 }

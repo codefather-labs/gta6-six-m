@@ -38,7 +38,8 @@ mod tests {
     fn auth_rejects_empty_token() {
         let state = test_state(false);
         let sid = Uuid::new_v4();
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (raw_tx, mut rx) = mpsc::channel(server::SESSION_OUTBOUND_CAPACITY);
+        let tx = server::BoundedSessionTx(raw_tx);
         state.sessions.write().unwrap().insert(
             sid,
             server::ConnectedSession {
@@ -50,6 +51,10 @@ mod tests {
                 transform: EntityTransform::default(),
                 health: 100,
                 armor: 0,
+                motion: sixm_protocol::PlayerMotionFlags::default(),
+                weapon_hash: 0,
+                model_hash: 0,
+                aim_target: None,
                 auto_spawn_teleported: false,
                 telemetry: None,
                 key_ring: sixm_protocol::SessionKeyRing::new_random(sid),
@@ -79,7 +84,8 @@ mod tests {
         ];
         for (i, pos) in positions.iter().enumerate() {
             let sid = Uuid::new_v4();
-            let (tx, mut rx) = mpsc::unbounded_channel();
+            let (raw_tx, mut rx) = mpsc::channel(server::SESSION_OUTBOUND_CAPACITY);
+        let tx = server::BoundedSessionTx(raw_tx);
             state.sessions.write().unwrap().insert(
                 sid,
                 server::ConnectedSession {
@@ -91,6 +97,10 @@ mod tests {
                     transform: EntityTransform::default(),
                     health: 100,
                     armor: 0,
+                    motion: sixm_protocol::PlayerMotionFlags::default(),
+                    weapon_hash: 0,
+                    model_hash: 0,
+                    aim_target: None,
                     auto_spawn_teleported: false,
                     telemetry: None,
                     key_ring: sixm_protocol::SessionKeyRing::new_random(sid),
@@ -136,6 +146,10 @@ mod tests {
                     },
                     health: 100,
                     armor: 0,
+                    motion: sixm_protocol::PlayerMotionFlags::default(),
+                    weapon_hash: 0,
+                    model_hash: 0,
+                    aim_target: None,
                 },
             );
             rxs.push(rx);

@@ -9,8 +9,8 @@ use crate::signatures::scarlett_1_0_2_1::{
 };
 use sixm_client_core::LocalPlayerSample;
 use sixm_protocol::{
-    AdminAction, EntityTransform, GameEvent, PlayerMotionFlags, PlayerTelemetrySnapshot, Vec3,
-    WorldClockDto,
+    AdminAction, EntityTransform, GameEvent, PlayerMotionFlags, PlayerTelemetrySnapshot,
+    RemoteVehicleState, Vec3, WorldClockDto,
 };
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -116,6 +116,17 @@ impl ScarlettDriver for VisePluginDriver {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum RemoteVehicleSlot {
+    PendingModelLoad {
+        state: RemoteVehicleState,
+    },
+    Spawned {
+        handle: EntityHandle128,
+        model_hash: u32,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum RemotePedSlot {
     PendingModelLoad {
         model_hash: u32,
@@ -123,8 +134,10 @@ pub enum RemotePedSlot {
         transform: EntityTransform,
     },
     Spawned {
-        handle: i32,
+        handle: EntityHandle128,
         model_hash: u32,
+        weapon_hash: u32,
+        was_jumping: bool,
     },
 }
 
@@ -170,6 +183,7 @@ struct EngineState {
     terminated_scripts: Vec<String>,
     observed_scripts: Vec<String>,
     remote_slots: HashMap<Uuid, RemotePedSlot>,
+    remote_vehicles: HashMap<u64, RemoteVehicleSlot>,
     next_synthetic_handle: i32,
     tracker: PlayerLifecycleTracker,
     native_tap: Box<dyn NativeEventTap>,
@@ -220,6 +234,7 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                 terminated_scripts: Vec::new(),
                 observed_scripts: Vec::new(),
                 remote_slots: HashMap::new(),
+                remote_vehicles: HashMap::new(),
                 next_synthetic_handle: 1000,
                 tracker,
                 native_tap,
@@ -623,6 +638,25 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
             }
             sample.transform.velocity = vel;
             sample.transform.on_foot = !flags.is_in_vehicle;
+            let motion_flags = PlayerMotionFlags {
+                is_idle: st.tracker.is_idle(),
+                is_still: flags.is_still,
+                is_stopped: flags.is_stopped,
+                is_running: flags.is_running,
+                is_sprinting: flags.is_sprinting,
+                is_jumping: flags.is_jumping,
+                is_in_air: flags.is_in_air,
+                is_swimming: flags.is_swimming,
+                is_ragdoll: flags.is_ragdoll,
+                is_shooting: flags.is_shooting,
+                is_in_vehicle: flags.is_in_vehicle,
+                is_cutscene: flags.is_cutscene,
+            };
+            sample.motion = motion_flags;
+            sample.weapon_hash = weapon_hash;
+            if sample.model_hash == 0 {
+                sample.model_hash = DEFAULT_JASON_MODEL_HASH;
+            }
 
             st.cached_local_sample = sample;
             st.tick_count = st.tick_count.saturating_add(1);
@@ -638,20 +672,7 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                 armor: sample.armor,
                 wanted_level,
                 weapon_hash,
-                motion: PlayerMotionFlags {
-                    is_idle: st.tracker.is_idle(),
-                    is_still: flags.is_still,
-                    is_stopped: flags.is_stopped,
-                    is_running: flags.is_running,
-                    is_sprinting: flags.is_sprinting,
-                    is_jumping: flags.is_jumping,
-                    is_in_air: flags.is_in_air,
-                    is_swimming: flags.is_swimming,
-                    is_ragdoll: flags.is_ragdoll,
-                    is_shooting: flags.is_shooting,
-                    is_in_vehicle: flags.is_in_vehicle,
-                    is_cutscene: flags.is_cutscene,
-                },
+                motion: motion_flags,
                 world_clock,
                 ped_handle_hex: format!("0x{:016x}:{:016x}", ped.hi, ped.lo),
                 tick: st.tick_count,
@@ -746,14 +767,43 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                 GameTickCommand::UpdateRemote {
                     entity_id,
                     transform,
+                    motion,
+                    weapon_hash,
                     ..
                 } => match st.remote_slots.get_mut(entity_id) {
                     Some(RemotePedSlot::PendingModelLoad { transform: tf, .. }) => {
                         *tf = *transform;
                     }
-                    Some(RemotePedSlot::Spawned { handle, .. }) => {
+                    Some(RemotePedSlot::Spawned {
+                        handle,
+                        weapon_hash: prev_weapon,
+                        was_jumping,
+                        ..
+                    }) => {
                         let h = *handle;
                         self.apply_entity_transform(&mut ctx, h, *transform);
+                        // Apply held weapon changes on remote ped (skip unarmed 0 / 0x5595784F)
+                        if *weapon_hash != 0
+                            && *weapon_hash != 0x5595_784F
+                            && *weapon_hash != *prev_weapon
+                        {
+                            ctx.reset();
+                            ctx.push_handle(h);
+                            ctx.push_u32(*weapon_hash);
+                            ctx.push_bool(true);
+                            self.invoker.invoke(NativeId::SetCurrentPedWeapon, &mut ctx);
+                            *prev_weapon = *weapon_hash;
+                        }
+                        // Trigger remote ped jump locomotion on rising edge
+                        if motion.is_jumping && !*was_jumping {
+                            ctx.reset();
+                            ctx.push_handle(h);
+                            ctx.push_bool(true);
+                            ctx.push_bool(false);
+                            ctx.push_bool(false);
+                            self.invoker.invoke(NativeId::TaskJump, &mut ctx);
+                        }
+                        *was_jumping = motion.is_jumping;
                     }
                     None => {}
                 },
@@ -762,7 +812,7 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                         st.remote_slots.remove(entity_id)
                     {
                         ctx.reset();
-                        ctx.push_ptr(&mut handle as *mut i32);
+                        ctx.push_ptr(&mut handle as *mut EntityHandle128);
                         self.invoker.invoke(NativeId::DeleteEntity, &mut ctx);
                     }
                 }
@@ -785,6 +835,73 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                 }
                 GameTickCommand::AdminAction(action) => {
                     self.apply_admin_action(&mut st, &mut ctx, ped, action);
+                }
+                GameTickCommand::ApplyWorldEnvironment(env) => {
+                    ctx.reset();
+                    ctx.push_i32(env.hours.min(23) as i32);
+                    ctx.push_i32(env.minutes.min(59) as i32);
+                    ctx.push_i32(env.seconds.min(59) as i32);
+                    self.invoker.invoke(NativeId::SetClockTime, &mut ctx);
+                }
+                GameTickCommand::SyncVehicles(vehicles) => {
+                    let incoming_ids: std::collections::HashSet<u64> =
+                        vehicles.iter().map(|v| v.net_id).collect();
+                    let stale_ids: Vec<u64> = st
+                        .remote_vehicles
+                        .keys()
+                        .copied()
+                        .filter(|id| !incoming_ids.contains(id))
+                        .collect();
+                    for stale in stale_ids {
+                        if let Some(RemoteVehicleSlot::Spawned { mut handle, .. }) =
+                            st.remote_vehicles.remove(&stale)
+                        {
+                            ctx.reset();
+                            ctx.push_ptr(&mut handle as *mut EntityHandle128);
+                            self.invoker.invoke(NativeId::DeleteVehicle, &mut ctx);
+                        }
+                    }
+                    for v in vehicles {
+                        match st.remote_vehicles.get_mut(&v.net_id) {
+                            Some(RemoteVehicleSlot::PendingModelLoad { state }) => {
+                                *state = v.clone();
+                            }
+                            Some(RemoteVehicleSlot::Spawned { handle, .. }) => {
+                                let vh = *handle;
+                                let tf = EntityTransform {
+                                    position: v.position,
+                                    velocity: v.velocity,
+                                    heading: v.heading,
+                                    on_foot: false,
+                                    vehicle_id: Some(v.net_id),
+                                    seat_index: None,
+                                };
+                                self.apply_entity_transform(&mut ctx, vh, tf);
+                                // Seat any already-spawned remote occupant peds into this vehicle
+                                for (seat, occ_id) in &v.occupants {
+                                    if let Some(RemotePedSlot::Spawned {
+                                        handle: ped_h, ..
+                                    }) = st.remote_slots.get(occ_id)
+                                    {
+                                        ctx.reset();
+                                        ctx.push_handle(*ped_h);
+                                        ctx.push_handle(vh);
+                                        ctx.push_i32(*seat as i32);
+                                        self.invoker.invoke(NativeId::SetPedIntoVehicle, &mut ctx);
+                                    }
+                                }
+                            }
+                            None => {
+                                ctx.reset();
+                                ctx.push_u32(v.model_hash);
+                                self.invoker.invoke(NativeId::RequestModel, &mut ctx);
+                                st.remote_vehicles.insert(
+                                    v.net_id,
+                                    RemoteVehicleSlot::PendingModelLoad { state: v.clone() },
+                                );
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -827,40 +944,41 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
             ctx.reset();
             ctx.push_u32(model_hash);
             if self.invoker.invoke(NativeId::HasModelLoaded, &mut ctx) && ctx.result_bool() {
-                // Spawn remote ped via PED::_CREATE_PED_WITH_FLAGS (fallback to synthetic handle in mock)
+                // Spawn remote ped via PED::_CREATE_PED_WITH_FLAGS using RAGE 9 128-bit handle + ScrVec3 ABI
                 ctx.reset();
                 ctx.push_i32(4); // PED_TYPE_CIVMALE
                 ctx.push_u32(model_hash);
-                ctx.push_f32(transform.position.x);
-                ctx.push_f32(transform.position.y);
-                ctx.push_f32(transform.position.z);
+                ctx.push_vec3(transform.position);
                 ctx.push_f32(transform.heading);
                 ctx.push_bool(false);
                 ctx.push_bool(true);
                 let handle = if self.invoker.invoke(NativeId::CreatePedWithFlags, &mut ctx)
-                    && ctx.result_i32() != 0
+                    && ctx.result_handle().is_valid()
                 {
-                    ctx.result_i32()
+                    ctx.result_handle()
                 } else {
                     st.next_synthetic_handle += 1;
-                    st.next_synthetic_handle
+                    EntityHandle128 {
+                        lo: st.next_synthetic_handle as u64,
+                        hi: 0,
+                    }
                 };
 
                 ctx.reset();
-                ctx.push_i32(handle);
+                ctx.push_handle(handle);
                 ctx.push_bool(true);
                 ctx.push_bool(true);
                 self.invoker
                     .invoke(NativeId::SetEntityAsMissionEntity, &mut ctx);
 
                 ctx.reset();
-                ctx.push_i32(handle);
+                ctx.push_handle(handle);
                 ctx.push_bool(true);
                 self.invoker
                     .invoke(NativeId::SetBlockingOfNonTemporaryEvents, &mut ctx);
 
                 ctx.reset();
-                ctx.push_i32(handle);
+                ctx.push_handle(handle);
                 self.invoker
                     .invoke(NativeId::ClearPedTasksImmediately, &mut ctx);
 
@@ -876,6 +994,66 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                     RemotePedSlot::Spawned {
                         handle,
                         model_hash,
+                        weapon_hash: 0,
+                        was_jumping: false,
+                    },
+                );
+            }
+        }
+
+        // Advance pending remote vehicle model loads -> CreateVehicleAsync (EntityHandle128)
+        let pending_veh_ids: Vec<u64> = st
+            .remote_vehicles
+            .iter()
+            .filter_map(|(id, slot)| match slot {
+                RemoteVehicleSlot::PendingModelLoad { .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
+
+        for vid in pending_veh_ids {
+            let Some(RemoteVehicleSlot::PendingModelLoad { state: v }) =
+                st.remote_vehicles.get(&vid).cloned()
+            else {
+                continue;
+            };
+            ctx.reset();
+            ctx.push_u32(v.model_hash);
+            if self.invoker.invoke(NativeId::HasModelLoaded, &mut ctx) && ctx.result_bool() {
+                ctx.reset();
+                ctx.push_u32(v.model_hash);
+                ctx.push_vec3(v.position);
+                ctx.push_f32(v.heading);
+                ctx.push_bool(false);
+                ctx.push_bool(true);
+                let handle = if self.invoker.invoke(NativeId::CreateVehicleAsync, &mut ctx)
+                    && ctx.result_handle().is_valid()
+                {
+                    ctx.result_handle()
+                } else {
+                    st.next_synthetic_handle += 1;
+                    EntityHandle128 {
+                        lo: st.next_synthetic_handle as u64,
+                        hi: 0,
+                    }
+                };
+                ctx.reset();
+                ctx.push_handle(handle);
+                ctx.push_bool(true);
+                ctx.push_bool(true);
+                self.invoker
+                    .invoke(NativeId::SetEntityAsMissionEntity, &mut ctx);
+
+                ctx.reset();
+                ctx.push_u32(v.model_hash);
+                self.invoker
+                    .invoke(NativeId::SetModelAsNoLongerNeeded, &mut ctx);
+
+                st.remote_vehicles.insert(
+                    vid,
+                    RemoteVehicleSlot::Spawned {
+                        handle,
+                        model_hash: v.model_hash,
                     },
                 );
             }
@@ -1509,33 +1687,42 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
         ));
     }
 
-    fn apply_entity_transform(&self, ctx: &mut NativeContext, handle: i32, tf: EntityTransform) {
+    fn apply_entity_transform(
+        &self,
+        ctx: &mut NativeContext,
+        handle: EntityHandle128,
+        tf: EntityTransform,
+    ) {
+        // Binary-verified RAGE 9 SET_ENTITY_COORDS_NO_OFFSET (0x03C136D0):
+        // [args+0x00..0x10] = EntityHandle128, [args+0x10..0x20] = packed ScrVec3,
+        // [args+0x20..0x38] = 3 bool flags, [args+0x38] = f32 param.
         ctx.reset();
-        ctx.push_i32(handle);
-        ctx.push_f32(tf.position.x);
-        ctx.push_f32(tf.position.y);
-        ctx.push_f32(tf.position.z);
+        ctx.push_handle(handle);
+        ctx.push_vec3(tf.position);
         ctx.push_bool(false);
         ctx.push_bool(false);
         ctx.push_bool(false);
+        ctx.push_f32(0.0);
         self.invoker
             .invoke(NativeId::SetEntityCoordsNoOffset, ctx);
 
         ctx.reset();
-        ctx.push_i32(handle);
+        ctx.push_handle(handle);
         ctx.push_f32(tf.heading);
         self.invoker.invoke(NativeId::SetEntityHeading, ctx);
 
         ctx.reset();
-        ctx.push_i32(handle);
-        ctx.push_f32(tf.velocity.x);
-        ctx.push_f32(tf.velocity.y);
-        ctx.push_f32(tf.velocity.z);
+        ctx.push_handle(handle);
+        ctx.push_vec3(tf.velocity);
         self.invoker.invoke(NativeId::SetEntityVelocity, ctx);
     }
 
     pub fn slot_state(&self, entity_id: &Uuid) -> Option<RemotePedSlot> {
         self.state.lock().unwrap().remote_slots.get(entity_id).cloned()
+    }
+
+    pub fn vehicle_slot_state(&self, net_id: u64) -> Option<RemoteVehicleSlot> {
+        self.state.lock().unwrap().remote_vehicles.get(&net_id).cloned()
     }
 }
 

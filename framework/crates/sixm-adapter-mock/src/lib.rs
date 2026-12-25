@@ -4,7 +4,8 @@ use sixm_client_core::{GameBackend, LocalPlayerSample};
 use sixm_protocol::{
     AdminAction, CharacterStateEventData, DamageEventData, DeathEventData, EntityTransform,
     GameEvent, GameEventKind, HitEventData, PlayerMotionFlags, PlayerTelemetrySnapshot,
-    SpawnEventData, WeaponChangeEventData, WorldClockDto,
+    RemoteVehicleState, SpawnEventData, WeaponChangeEventData, WorldClockDto,
+    WorldEnvironmentState,
 };
 use std::collections::HashMap;
 use std::sync::RwLock;
@@ -18,6 +19,9 @@ pub struct MockRemoteEntity {
     pub transform: EntityTransform,
     pub health: u16,
     pub armor: u16,
+    pub motion: PlayerMotionFlags,
+    pub weapon_hash: u32,
+    pub model_hash: u32,
     pub update_count: u64,
 }
 
@@ -27,6 +31,8 @@ pub struct MockGameBackend {
     name: String,
     local: RwLock<LocalPlayerSample>,
     remotes: RwLock<HashMap<Uuid, MockRemoteEntity>>,
+    remote_vehicles: RwLock<HashMap<u64, RemoteVehicleState>>,
+    world_environment: RwLock<Option<WorldEnvironmentState>>,
     notifications: RwLock<Vec<String>>,
     nui_focus: RwLock<(bool, bool)>,
     pending_events: RwLock<Vec<GameEvent>>,
@@ -38,6 +44,8 @@ impl MockGameBackend {
             name: name.into(),
             local: RwLock::new(initial_local),
             remotes: RwLock::new(HashMap::new()),
+            remote_vehicles: RwLock::new(HashMap::new()),
+            world_environment: RwLock::new(None),
             notifications: RwLock::new(Vec::new()),
             nui_focus: RwLock::new((false, false)),
             pending_events: RwLock::new(Vec::new()),
@@ -156,6 +164,14 @@ impl MockGameBackend {
         self.remotes.read().unwrap().clone()
     }
 
+    pub fn remote_vehicles(&self) -> HashMap<u64, RemoteVehicleState> {
+        self.remote_vehicles.read().unwrap().clone()
+    }
+
+    pub fn world_environment(&self) -> Option<WorldEnvironmentState> {
+        self.world_environment.read().unwrap().clone()
+    }
+
     pub fn notifications(&self) -> Vec<String> {
         self.notifications.read().unwrap().clone()
     }
@@ -187,6 +203,9 @@ impl GameBackend for MockGameBackend {
                 transform,
                 health: 100,
                 armor: 0,
+                motion: PlayerMotionFlags::default(),
+                weapon_hash: 0,
+                model_hash: 0,
                 update_count: 1,
             },
         );
@@ -207,6 +226,18 @@ impl GameBackend for MockGameBackend {
         }
     }
 
+    fn update_remote_entity_state(&self, state: &sixm_protocol::RemoteEntityState) {
+        if let Some(ent) = self.remotes.write().unwrap().get_mut(&state.entity_id) {
+            ent.transform = state.transform;
+            ent.health = state.health;
+            ent.armor = state.armor;
+            ent.motion = state.motion;
+            ent.weapon_hash = state.weapon_hash;
+            ent.model_hash = state.model_hash;
+            ent.update_count += 1;
+        }
+    }
+
     fn despawn_remote_entity(&self, entity_id: Uuid) {
         self.remotes.write().unwrap().remove(&entity_id);
     }
@@ -217,6 +248,18 @@ impl GameBackend for MockGameBackend {
 
     fn show_native_notification(&self, text: &str) {
         self.notifications.write().unwrap().push(text.to_string());
+    }
+
+    fn sync_remote_vehicles(&self, vehicles: &[RemoteVehicleState]) {
+        let mut g = self.remote_vehicles.write().unwrap();
+        g.clear();
+        for v in vehicles {
+            g.insert(v.net_id, v.clone());
+        }
+    }
+
+    fn apply_world_environment(&self, env: &WorldEnvironmentState) {
+        *self.world_environment.write().unwrap() = Some(env.clone());
     }
 
     fn drain_events(&self) -> Vec<GameEvent> {

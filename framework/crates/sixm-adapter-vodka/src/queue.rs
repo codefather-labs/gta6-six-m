@@ -1,4 +1,7 @@
-use sixm_protocol::{AdminAction, EntityTransform, Vec3};
+use sixm_protocol::{
+    AdminAction, EntityTransform, PlayerMotionFlags, RemoteVehicleState, Vec3,
+    WorldEnvironmentState,
+};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use uuid::Uuid;
@@ -15,6 +18,9 @@ pub enum GameTickCommand {
         transform: EntityTransform,
         health: u16,
         armor: u16,
+        motion: PlayerMotionFlags,
+        weapon_hash: u32,
+        model_hash: u32,
     },
     DespawnRemote {
         entity_id: Uuid,
@@ -29,13 +35,15 @@ pub enum GameTickCommand {
         wait_for_idle: bool,
     },
     AdminAction(AdminAction),
+    SyncVehicles(Vec<RemoteVehicleState>),
+    ApplyWorldEnvironment(WorldEnvironmentState),
 }
 
 #[derive(Debug)]
 struct QueueInner {
     capacity: usize,
     ordered: VecDeque<GameTickCommand>,
-    coalesced_updates: HashMap<Uuid, (EntityTransform, u16, u16)>,
+    coalesced_updates: HashMap<Uuid, (EntityTransform, u16, u16, PlayerMotionFlags, u32, u32)>,
     dropped_count: u64,
 }
 
@@ -73,9 +81,30 @@ impl TickCommandQueue {
 
     /// Coalesces multiple rapid transform updates for the same entity into the latest sample.
     pub fn push_update(&self, entity_id: Uuid, transform: EntityTransform, health: u16, armor: u16) {
+        self.push_update_full(
+            entity_id,
+            transform,
+            health,
+            armor,
+            PlayerMotionFlags::default(),
+            0,
+            0,
+        );
+    }
+
+    pub fn push_update_full(
+        &self,
+        entity_id: Uuid,
+        transform: EntityTransform,
+        health: u16,
+        armor: u16,
+        motion: PlayerMotionFlags,
+        weapon_hash: u32,
+        model_hash: u32,
+    ) {
         let mut g = self.inner.lock().unwrap();
         g.coalesced_updates
-            .insert(entity_id, (transform, health, armor));
+            .insert(entity_id, (transform, health, armor, motion, weapon_hash, model_hash));
     }
 
     pub fn push_despawn(&self, entity_id: Uuid) {
@@ -123,6 +152,24 @@ impl TickCommandQueue {
         g.ordered.push_back(GameTickCommand::AdminAction(action));
     }
 
+    pub fn push_sync_vehicles(&self, vehicles: Vec<RemoteVehicleState>) {
+        let mut g = self.inner.lock().unwrap();
+        if g.ordered.len() >= g.capacity {
+            g.ordered.pop_front();
+            g.dropped_count += 1;
+        }
+        g.ordered.push_back(GameTickCommand::SyncVehicles(vehicles));
+    }
+
+    pub fn push_world_environment(&self, env: WorldEnvironmentState) {
+        let mut g = self.inner.lock().unwrap();
+        if g.ordered.len() >= g.capacity {
+            g.ordered.pop_front();
+            g.dropped_count += 1;
+        }
+        g.ordered.push_back(GameTickCommand::ApplyWorldEnvironment(env));
+    }
+
     /// Drains up to `max_commands` items for execution on the game script thread.
     pub fn drain_batch(&self, max_commands: usize) -> Vec<GameTickCommand> {
         let mut g = self.inner.lock().unwrap();
@@ -142,12 +189,17 @@ impl TickCommandQueue {
                 .copied()
                 .collect();
             for entity_id in keys {
-                if let Some((transform, health, armor)) = g.coalesced_updates.remove(&entity_id) {
+                if let Some((transform, health, armor, motion, weapon_hash, model_hash)) =
+                    g.coalesced_updates.remove(&entity_id)
+                {
                     out.push(GameTickCommand::UpdateRemote {
                         entity_id,
                         transform,
                         health,
                         armor,
+                        motion,
+                        weapon_hash,
+                        model_hash,
                     });
                 }
             }

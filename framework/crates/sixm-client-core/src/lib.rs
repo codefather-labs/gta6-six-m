@@ -4,7 +4,10 @@ pub mod ipc;
 pub mod runtime;
 
 pub use backend::{GameBackend, LocalPlayerSample};
-pub use interpolation::{interpolate_transform, lerp_angle_deg};
+pub use interpolation::{
+    interpolate_transform, lerp_angle_deg, RemoteInterpolator, SnapshotBuffer, TimedSnapshot,
+    DEFAULT_RENDER_DELAY_MS, MAX_EXTRAPOLATION_MS,
+};
 pub use ipc::{spawn_nui_ipc, NuiIpcHub, RunningNuiIpc};
 pub use runtime::{
     start_client_runtime, ClientConfig, ClientError, ClientRuntimeHandle, ClientSnapshotState,
@@ -24,6 +27,7 @@ mod tests {
             heading: 350.0,
             on_foot: true,
             vehicle_id: None,
+            seat_index: None,
         };
         let b = EntityTransform {
             position: Vec3 { x: 10.0, y: 20.0, z: 10.0 },
@@ -31,6 +35,7 @@ mod tests {
             heading: 10.0,
             on_foot: true,
             vehicle_id: None,
+            seat_index: None,
         };
         let mid = interpolate_transform(&a, &b, 0.5);
         assert!((mid.position.x - 5.0).abs() < 1e-4);

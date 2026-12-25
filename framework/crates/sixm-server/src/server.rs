@@ -21,14 +21,15 @@ use axum::{
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use rp_domain::{
-    parse_chat_input, CurrencyKind, ParsedChatInput, RpDomainService, SqliteStorage, StoragePort,
+    parse_chat_input, AuthCredentialRow, CurrencyKind, ParsedChatInput, PersistedBanRow,
+    RpDomainService, SqliteStorage, StoragePort,
 };
 use sixm_protocol::{
     canonical_admin_action_payload, canonical_teleport_payload, decode_frame, encode_frame,
-    negotiate_version, ChatChannel, ChatMessage, ClientMessage, DisconnectEventData,
-    EntityTransform, FrameCodec, GameEvent, GameEventKind, RemoteEntityState, ServerMessage,
-    SessionKeyRing, WorldSnapshot, CMD_KIND_ADMIN_ACTION, CMD_KIND_TELEPORT,
-    DEFAULT_COMMAND_TTL_MS, PROTOCOL_VERSION,
+    hex_encode, hmac_sha256, negotiate_version, sha256, ChatChannel, ChatMessage, ClientMessage,
+    DisconnectEventData, EntityTransform, FrameCodec, GameEvent, GameEventKind, RemoteEntityState,
+    ServerMessage, SessionKeyRing, WorldSnapshot, CMD_KIND_ADMIN_ACTION, CMD_KIND_TELEPORT,
+    DEFAULT_COMMAND_TTL_MS, MAX_FRAME_BYTES, PROTOCOL_VERSION,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -43,6 +44,21 @@ use tokio::task::JoinHandle;
 use tracing::{info, warn};
 use uuid::Uuid;
 
+/// Bounded per-session outbound channel (capacity 256) preventing slow-consumer OOM DoS (P0).
+pub const SESSION_OUTBOUND_CAPACITY: usize = 256;
+
+/// Per-session WebSocket ingress rate limit (messages per second).
+pub const MAX_WS_MSGS_PER_SEC: u32 = 120;
+
+#[derive(Debug, Clone)]
+pub struct BoundedSessionTx(pub mpsc::Sender<ServerMessage>);
+
+impl BoundedSessionTx {
+    pub fn send(&self, msg: ServerMessage) -> Result<(), mpsc::error::TrySendError<ServerMessage>> {
+        self.0.try_send(msg)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ConnectedSession {
     pub session_id: Uuid,
@@ -53,11 +69,15 @@ pub struct ConnectedSession {
     pub transform: EntityTransform,
     pub health: u16,
     pub armor: u16,
+    pub motion: sixm_protocol::PlayerMotionFlags,
+    pub weapon_hash: u32,
+    pub model_hash: u32,
+    pub aim_target: Option<sixm_protocol::Vec3>,
     pub auto_spawn_teleported: bool,
     pub telemetry: Option<sixm_protocol::PlayerTelemetrySnapshot>,
     pub key_ring: SessionKeyRing,
     pub kick_tx: Arc<Mutex<Option<oneshot::Sender<String>>>>,
-    pub tx: mpsc::UnboundedSender<ServerMessage>,
+    pub tx: BoundedSessionTx,
 }
 
 pub struct RpServerState<S: StoragePort = SqliteStorage> {
@@ -71,6 +91,9 @@ pub struct RpServerState<S: StoragePort = SqliteStorage> {
     pub anticheat_tx: mpsc::UnboundedSender<AntiCheatSignal>,
     anticheat_rx: Mutex<Option<mpsc::UnboundedReceiver<AntiCheatSignal>>>,
     pub sessions: RwLock<HashMap<Uuid, ConnectedSession>>,
+    pub vehicles: RwLock<HashMap<u64, sixm_protocol::RemoteVehicleState>>,
+    pub world_env: RwLock<sixm_protocol::WorldEnvironmentState>,
+    world_clock_frac_secs: Mutex<f64>,
     pub tick_counter: AtomicU64,
     pub debug_gate: Arc<DebugGate>,
     tick_cb_sent: AtomicBool,
@@ -97,17 +120,42 @@ impl<S: StoragePort + 'static> RpServerState<S> {
             config.callback_url.clone(),
         ));
         let (ac_tx, ac_rx) = mpsc::unbounded_channel();
+        let bans = Arc::new(BanRegistry::new());
+        if let Ok(rows) = domain.storage().load_bans() {
+            let loaded: Vec<BanRecord> = rows
+                .into_iter()
+                .map(|r| BanRecord {
+                    ban_id: r.ban_id,
+                    session_id: r.session_id,
+                    account_id: r.account_id,
+                    username: r.username,
+                    rule_id: r.rule_id,
+                    reason: r.reason,
+                    score: r.score,
+                    evidence: r.evidence,
+                    banned_at_ms: r.banned_at_ms,
+                    expires_at_ms: r.expires_at_ms,
+                })
+                .collect();
+            bans.load_initial(loaded);
+        }
+        let mut initial_env = sixm_protocol::WorldEnvironmentState::default();
+        initial_env.weather = config.default_weather.clone();
+        initial_env.time_scale = config.time_scale;
         Arc::new(Self {
             config,
             domain,
             events: Arc::new(EventBus::new()),
             catalog: Arc::new(CatalogRegistry::load_default()),
-            bans: Arc::new(BanRegistry::new()),
+            bans,
             anticheat_audit: Arc::new(ViolationAuditLog::new()),
             anticheat_config: AntiCheatConfig::default(),
             anticheat_tx: ac_tx,
             anticheat_rx: Mutex::new(Some(ac_rx)),
             sessions: RwLock::new(HashMap::new()),
+            vehicles: RwLock::new(HashMap::new()),
+            world_env: RwLock::new(initial_env),
+            world_clock_frac_secs: Mutex::new(0.0),
             tick_counter: AtomicU64::new(0),
             debug_gate,
             tick_cb_sent: AtomicBool::new(false),
@@ -120,8 +168,60 @@ impl<S: StoragePort + 'static> RpServerState<S> {
         let _ = self.anticheat_tx.send(sig);
     }
 
+    /// Persists all active connected characters' latest transform/health/armor to SQLite (graceful shutdown).
+    pub fn flush_all_character_states(&self) {
+        let snapshot: Vec<(Uuid, EntityTransform, u16, u16)> = {
+            let sessions = self.sessions.read().unwrap();
+            sessions
+                .values()
+                .filter_map(|s| s.character_id.map(|cid| (cid, s.transform, s.health, s.armor)))
+                .collect()
+        };
+        for (cid, tf, hp, arm) in snapshot {
+            let _ = self.domain.update_spatial_position(cid, tf, hp, arm, true);
+        }
+    }
+
+    /// Cleanly kicks and closes all active WebSocket sessions (e.g., on server shutdown/restart).
+    pub fn disconnect_all_sessions(&self, reason: &str) {
+        let kicks: Vec<(BoundedSessionTx, Arc<Mutex<Option<oneshot::Sender<String>>>>)> = {
+            let sessions = self.sessions.read().unwrap();
+            sessions
+                .values()
+                .map(|s| (s.tx.clone(), s.kick_tx.clone()))
+                .collect()
+        };
+        for (tx, kick) in kicks {
+            let _ = tx.send(ServerMessage::Error {
+                code: "SERVER_SHUTDOWN".into(),
+                message: reason.to_string(),
+            });
+            if let Ok(mut k) = kick.lock() {
+                if let Some(ktx) = k.take() {
+                    let _ = ktx.send(reason.to_string());
+                }
+            }
+        }
+    }
+
+    pub fn persist_ban_record(&self, rec: &BanRecord) {
+        let _ = self.domain.storage().save_ban(&PersistedBanRow {
+            ban_id: rec.ban_id,
+            session_id: rec.session_id,
+            account_id: rec.account_id,
+            username: rec.username.clone(),
+            rule_id: rec.rule_id.clone(),
+            reason: rec.reason.clone(),
+            score: rec.score,
+            evidence: rec.evidence.clone(),
+            banned_at_ms: rec.banned_at_ms,
+            expires_at_ms: rec.expires_at_ms,
+        });
+    }
+
     /// Deadlock-free async ban enforcement invoked by `AntiCheatWorker` when a session crosses `ban_threshold`.
     pub fn enforce_ban(&self, verdict: BanVerdict) {
+        self.persist_ban_record(&verdict.ban);
         let sid = verdict.session_id;
         let removed = self.sessions.write().unwrap().remove(&sid);
         if let Some(sess) = removed {
@@ -137,6 +237,7 @@ impl<S: StoragePort + 'static> RpServerState<S> {
             }
             if let Some(cid) = sess.character_id {
                 self.domain.remove_from_spatial(cid);
+                self.cleanup_session_vehicles(cid);
             }
         }
         let ctx = EventContext {
@@ -185,11 +286,81 @@ impl<S: StoragePort + 'static> RpServerState<S> {
         }
     }
 
+    pub fn world_environment(&self) -> sixm_protocol::WorldEnvironmentState {
+        self.world_env.read().unwrap().clone()
+    }
+
+    pub fn broadcast_world_environment(&self) {
+        let env = self.world_environment();
+        let sessions = self.sessions.read().unwrap();
+        for s in sessions.values() {
+            let _ = s.tx.send(ServerMessage::WorldEnvironment(env.clone()));
+        }
+    }
+
+    pub fn set_world_clock(&self, hours: u8, minutes: u8, seconds: u8) -> sixm_protocol::WorldEnvironmentState {
+        {
+            let mut env = self.world_env.write().unwrap();
+            env.hours = hours.min(23);
+            env.minutes = minutes.min(59);
+            env.seconds = seconds.min(59);
+        }
+        *self.world_clock_frac_secs.lock().unwrap() = 0.0;
+        self.broadcast_world_environment();
+        self.world_environment()
+    }
+
+    pub fn set_world_weather(&self, weather: impl Into<String>) -> sixm_protocol::WorldEnvironmentState {
+        {
+            let mut env = self.world_env.write().unwrap();
+            env.weather = weather.into().trim().to_ascii_uppercase();
+        }
+        self.broadcast_world_environment();
+        self.world_environment()
+    }
+
+    pub fn cleanup_session_vehicles(&self, character_id: Uuid) {
+        let mut vehicles = self.vehicles.write().unwrap();
+        vehicles.retain(|_, v| {
+            if v.driver_entity_id == Some(character_id) {
+                v.driver_entity_id = None;
+            }
+            v.occupants.retain(|(_, occ)| *occ != character_id);
+            v.driver_entity_id.is_some() || !v.occupants.is_empty()
+        });
+    }
+
+    fn advance_world_clock_tick(&self) {
+        let mut env = self.world_env.write().unwrap();
+        if env.paused || env.time_scale <= 0.0 {
+            return;
+        }
+        let dt_secs = (env.time_scale as f64) / (self.config.tick_rate_hz.max(1) as f64);
+        let mut frac = self.world_clock_frac_secs.lock().unwrap();
+        *frac += dt_secs;
+        let whole = frac.floor() as u64;
+        if whole > 0 {
+            *frac -= whole as f64;
+            let total_secs = (env.hours as u64) * 3600
+                + (env.minutes as u64) * 60
+                + (env.seconds as u64)
+                + whole;
+            let day_secs = total_secs % 86_400;
+            env.hours = (day_secs / 3600) as u8;
+            env.minutes = ((day_secs % 3600) / 60) as u8;
+            env.seconds = (day_secs % 60) as u8;
+        }
+    }
+
     /// Executes one authoritative server tick: builds spatially filtered WorldSnapshots
     /// for every active character and pushes them to each session channel.
     pub fn run_tick(&self) -> (u64, usize) {
         let tick = self.tick_counter.fetch_add(1, Ordering::SeqCst) + 1;
         let now_ms = Utc::now().timestamp_millis();
+        self.advance_world_clock_tick();
+
+        let all_vehicles: Vec<sixm_protocol::RemoteVehicleState> =
+            self.vehicles.read().unwrap().values().cloned().collect();
 
         let sessions = self.sessions.read().unwrap();
         let mut by_char: HashMap<Uuid, &ConnectedSession> = HashMap::new();
@@ -219,16 +390,31 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                         transform: other.transform,
                         health: other.health,
                         armor: other.armor,
+                        motion: other.motion,
+                        weapon_hash: other.weapon_hash,
+                        model_hash: other.model_hash,
+                        aim_target: other.aim_target,
                     });
                 }
             }
-            if !entities.is_empty() {
+            let pos = sess.transform.position;
+            let vehicles: Vec<sixm_protocol::RemoteVehicleState> = all_vehicles
+                .iter()
+                .filter(|v| {
+                    let dx = v.position.x - pos.x;
+                    let dy = v.position.y - pos.y;
+                    (dx * dx + dy * dy) <= 500.0 * 500.0
+                })
+                .cloned()
+                .collect();
+            if !entities.is_empty() || !vehicles.is_empty() {
                 synced_recipients += 1;
             }
             let _ = sess.tx.send(ServerMessage::WorldSnapshot(WorldSnapshot {
                 tick,
                 server_time_ms: now_ms,
                 entities,
+                vehicles,
             }));
         }
         (tick, synced_recipients)
@@ -307,6 +493,7 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                         session_id: Some(session_id),
                         session_key_hex: (!key_hex.is_empty()).then_some(key_hex),
                         key_epoch,
+                        world_environment: Some(self.world_environment()),
                     });
                     let ctx = self.event_context_for(session_id);
                     let connect_ev = GameEvent::new(
@@ -373,6 +560,17 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                     }
                     return;
                 }
+                if self.config.require_player_auth
+                    && !verify_session_token(&self.config.auth_signing_secret, &token, &username)
+                {
+                    let _ = tx.send(ServerMessage::AuthResult {
+                        ok: false,
+                        account_id: None,
+                        characters: vec![],
+                        error: Some("invalid or expired session token (login via /api/auth/login)".into()),
+                    });
+                    return;
+                }
                 match self.domain.authenticate_or_register(&username) {
                     Ok(acc) => {
                         if let Some(ban) =
@@ -385,6 +583,26 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                                 error: Some(format!("BANNED: {} ({})", ban.reason, ban.rule_id)),
                             });
                             return;
+                        }
+                        // P0: Single-session exclusivity per account_id — kick any older duplicate session
+                        let dup_kicks: Vec<(BoundedSessionTx, Arc<Mutex<Option<oneshot::Sender<String>>>>)> = {
+                            let sessions = self.sessions.read().unwrap();
+                            sessions
+                                .values()
+                                .filter(|s| s.session_id != session_id && s.account_id == Some(acc.id))
+                                .map(|s| (s.tx.clone(), s.kick_tx.clone()))
+                                .collect()
+                        };
+                        for (old_tx, old_kick) in dup_kicks {
+                            let _ = old_tx.send(ServerMessage::Error {
+                                code: "SESSION_REPLACED".into(),
+                                message: "Account logged in from another session".into(),
+                            });
+                            if let Ok(mut k) = old_kick.lock() {
+                                if let Some(ktx) = k.take() {
+                                    let _ = ktx.send("SESSION_REPLACED".into());
+                                }
+                            }
                         }
                         let chars = self
                             .domain
@@ -527,15 +745,23 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                 transform,
                 health,
                 armor,
+                motion,
+                weapon_hash,
+                model_hash,
+                aim_target,
             } => {
                 // CON-8 AUD-H1: Reject non-finite (NaN/Inf) coordinates or velocity before mutating state
+                let aim_finite = aim_target.map_or(true, |a| {
+                    a.x.is_finite() && a.y.is_finite() && a.z.is_finite()
+                });
                 let finite = transform.position.x.is_finite()
                     && transform.position.y.is_finite()
                     && transform.position.z.is_finite()
                     && transform.velocity.x.is_finite()
                     && transform.velocity.y.is_finite()
                     && transform.velocity.z.is_finite()
-                    && transform.heading.is_finite();
+                    && transform.heading.is_finite()
+                    && aim_finite;
                 if !finite {
                     self.emit_anticheat(AntiCheatSignal::MalformedInput {
                         session_id,
@@ -562,6 +788,14 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                         s.transform = transform;
                         s.health = health;
                         s.armor = armor;
+                        s.motion = motion;
+                        if weapon_hash != 0 {
+                            s.weapon_hash = weapon_hash;
+                        }
+                        if model_hash != 0 {
+                            s.model_hash = model_hash;
+                        }
+                        s.aim_target = aim_target;
                         s.character_id
                     } else {
                         None
@@ -571,6 +805,35 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                     let _ = self
                         .domain
                         .update_spatial_position(cid, transform, health, armor, false);
+                }
+            }
+            ClientMessage::UpdateVehicle(mut veh) => {
+                let finite = veh.position.x.is_finite()
+                    && veh.position.y.is_finite()
+                    && veh.position.z.is_finite()
+                    && veh.velocity.x.is_finite()
+                    && veh.velocity.y.is_finite()
+                    && veh.velocity.z.is_finite()
+                    && veh.heading.is_finite();
+                if !finite || veh.net_id == 0 || veh.model_hash == 0 {
+                    let _ = tx.send(ServerMessage::Error {
+                        code: "MALFORMED_VEHICLE".into(),
+                        message: "invalid vehicle state rejected".into(),
+                    });
+                    return;
+                }
+                let sender_cid = self
+                    .sessions
+                    .read()
+                    .unwrap()
+                    .get(&session_id)
+                    .and_then(|s| s.character_id);
+                if let Some(cid) = sender_cid {
+                    veh.driver_entity_id = Some(cid);
+                    if !veh.occupants.iter().any(|(_, id)| *id == cid) {
+                        veh.occupants.push((-1, cid));
+                    }
+                    self.vehicles.write().unwrap().insert(veh.net_id, veh);
                 }
             }
             ClientMessage::UpdateTelemetry(snap) => {
@@ -608,6 +871,8 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                         s.transform.heading = snap.heading;
                         s.health = snap.health;
                         s.armor = snap.armor;
+                        s.motion = snap.motion;
+                        s.weapon_hash = snap.weapon_hash;
                         s.telemetry = Some(snap);
                         s.character_id.map(|cid| (cid, s.transform, s.health, s.armor))
                     } else {
@@ -1437,15 +1702,38 @@ async fn handle_admin_clock<S: StoragePort + 'static>(
     State(state): State<Arc<RpServerState<S>>>,
     Json(req): Json<AdminClockRequest>,
 ) -> (StatusCode, Json<AdminCommandResponse>) {
+    let h = req.hours.min(23);
+    let m = req.minutes.min(59);
+    let s = req.seconds.min(59);
+    state.set_world_clock(h, m, s);
     dispatch_admin_to_session(
         &state,
         req.session_id,
         sixm_protocol::AdminAction::SetClockTime {
-            hours: req.hours.min(23),
-            minutes: req.minutes.min(59),
-            seconds: req.seconds.min(59),
+            hours: h,
+            minutes: m,
+            seconds: s,
         },
         "set_clock_time",
+    )
+}
+
+#[derive(Debug, Deserialize)]
+struct AdminWeatherRequest {
+    weather: String,
+}
+
+async fn handle_admin_weather<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminWeatherRequest>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let env = state.set_world_weather(req.weather);
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok": true,
+            "world_environment": env,
+        })),
     )
 }
 
@@ -2483,11 +2771,164 @@ async fn handle_phone_sms_send<S: StoragePort + 'static>(
     Json(serde_json::json!({ "ok": true, "sms": sms }))
 }
 
+fn hash_password_iterated(salt_hex: &str, password: &str) -> String {
+    let mut buf = Vec::with_capacity(salt_hex.len() + password.len() + 36);
+    buf.extend_from_slice(salt_hex.as_bytes());
+    buf.push(b':');
+    buf.extend_from_slice(password.as_bytes());
+    let mut digest = sha256(&buf);
+    for i in 0u32..2048 {
+        let mut step = [0u8; 36];
+        step[..32].copy_from_slice(&digest);
+        step[32..36].copy_from_slice(&i.to_be_bytes());
+        digest = sha256(&step);
+    }
+    hex_encode(&digest)
+}
+
+pub fn issue_session_token(secret: &str, account_id: Uuid, username: &str) -> String {
+    let payload = format!("{}:{}", account_id, username.to_ascii_lowercase());
+    let sig = hmac_sha256(secret.as_bytes(), payload.as_bytes());
+    format!("sixm.{}.{}", payload, hex_encode(&sig))
+}
+
+pub fn verify_session_token(secret: &str, token: &str, expected_username: &str) -> bool {
+    let Some(rest) = token.strip_prefix("sixm.") else {
+        return false;
+    };
+    let Some((payload, sig_hex)) = rest.rsplit_once('.') else {
+        return false;
+    };
+    let Some((_aid, uname)) = payload.split_once(':') else {
+        return false;
+    };
+    if !uname.eq_ignore_ascii_case(expected_username) {
+        return false;
+    }
+    let expected_sig = hex_encode(&hmac_sha256(secret.as_bytes(), payload.as_bytes()));
+    constant_time_eq(sig_hex.as_bytes(), expected_sig.as_bytes())
+}
+
+#[derive(Debug, Deserialize)]
+struct AuthCredentialsRequest {
+    username: String,
+    password: String,
+}
+
+async fn handle_auth_register<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AuthCredentialsRequest>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let uname = req.username.trim();
+    if uname.len() < 3 || req.password.len() < 6 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": "username must be >= 3 chars and password >= 6 chars"
+            })),
+        );
+    }
+    if let Ok(Some(_)) = state.domain.storage().get_auth_credential(uname) {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "ok": false, "error": "username already registered" })),
+        );
+    }
+    let acc = match state.domain.authenticate_or_register(uname) {
+        Ok(a) => a,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+            )
+        }
+    };
+    let salt_hex = hex_encode(&sixm_protocol::generate_ephemeral_session_key());
+    let password_hash_hex = hash_password_iterated(&salt_hex, &req.password);
+    let cred = AuthCredentialRow {
+        username: uname.to_ascii_lowercase(),
+        account_id: acc.id,
+        salt_hex,
+        password_hash_hex,
+        created_at_ms: Utc::now().timestamp_millis(),
+    };
+    if let Err(e) = state.domain.storage().create_auth_credential(&cred) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        );
+    }
+    let token = issue_session_token(&state.config.auth_signing_secret, acc.id, uname);
+    (
+        StatusCode::CREATED,
+        Json(serde_json::json!({
+            "ok": true,
+            "account_id": acc.id,
+            "username": uname,
+            "token": token,
+        })),
+    )
+}
+
+async fn handle_auth_login<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AuthCredentialsRequest>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let uname = req.username.trim();
+    let Ok(Some(cred)) = state.domain.storage().get_auth_credential(uname) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "error": "invalid username or password" })),
+        );
+    };
+    let candidate = hash_password_iterated(&cred.salt_hex, &req.password);
+    if !constant_time_eq(candidate.as_bytes(), cred.password_hash_hex.as_bytes()) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "error": "invalid username or password" })),
+        );
+    }
+    let now_ms = Utc::now().timestamp_millis();
+    if let Some(ban) = state.bans.find_active_ban(Some(cred.account_id), Some(uname), now_ms) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": format!("BANNED: {} ({})", ban.reason, ban.rule_id),
+            })),
+        );
+    }
+    let token = issue_session_token(&state.config.auth_signing_secret, cred.account_id, uname);
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok": true,
+            "account_id": cred.account_id,
+            "username": uname,
+            "token": token,
+        })),
+    )
+}
+
 async fn handle_ws_upgrade<S: StoragePort + 'static>(
     ws: WebSocketUpgrade,
     State(state): State<Arc<RpServerState<S>>>,
-) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_ws_connection(socket, state))
+) -> Response {
+    let active = state.sessions.read().unwrap().len();
+    if active >= state.config.max_players {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "ok": false,
+                "error": format!("server is full ({active}/{})", state.config.max_players),
+            })),
+        )
+            .into_response();
+    }
+    ws.max_message_size(MAX_FRAME_BYTES)
+        .max_frame_size(MAX_FRAME_BYTES)
+        .on_upgrade(move |socket| handle_ws_connection(socket, state))
 }
 
 async fn handle_ws_connection<S: StoragePort + 'static>(
@@ -2495,8 +2936,11 @@ async fn handle_ws_connection<S: StoragePort + 'static>(
     state: Arc<RpServerState<S>>,
 ) {
     let session_id = Uuid::new_v4();
-    let (tx, mut rx) = mpsc::unbounded_channel::<ServerMessage>();
+    let (raw_tx, mut rx) = mpsc::channel::<ServerMessage>(SESSION_OUTBOUND_CAPACITY);
+    let tx = BoundedSessionTx(raw_tx);
     let (kick_tx, mut kick_rx) = oneshot::channel::<String>();
+    let use_binary_msgpack = Arc::new(AtomicBool::new(false));
+    let send_binary = use_binary_msgpack.clone();
 
     {
         let mut sessions = state.sessions.write().unwrap();
@@ -2511,6 +2955,10 @@ async fn handle_ws_connection<S: StoragePort + 'static>(
                 transform: EntityTransform::default(),
                 health: 100,
                 armor: 0,
+                motion: sixm_protocol::PlayerMotionFlags::default(),
+                weapon_hash: 0,
+                model_hash: 0,
+                aim_target: None,
                 auto_spawn_teleported: false,
                 telemetry: None,
                 key_ring: SessionKeyRing::new_random(session_id),
@@ -2523,7 +2971,13 @@ async fn handle_ws_connection<S: StoragePort + 'static>(
     let (mut ws_tx, mut ws_rx) = socket.split();
     let send_task = tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
-            if let Ok(json) = serde_json::to_string(&msg) {
+            if send_binary.load(Ordering::Relaxed) {
+                if let Ok(bytes) = encode_frame(&msg, FrameCodec::MsgPack) {
+                    if ws_tx.send(Message::Binary(bytes.into())).await.is_err() {
+                        break;
+                    }
+                }
+            } else if let Ok(json) = serde_json::to_string(&msg) {
                 if ws_tx.send(Message::Text(json.into())).await.is_err() {
                     break;
                 }
@@ -2531,10 +2985,13 @@ async fn handle_ws_connection<S: StoragePort + 'static>(
         }
     });
 
+    let mut rate_window_start = std::time::Instant::now();
+    let mut rate_count: u32 = 0;
+
     loop {
         tokio::select! {
             _ = &mut kick_rx => {
-                // Allow brief flush of ServerMessage::Error("BANNED") before closing socket
+                // Allow brief flush of ServerMessage::Error("BANNED"/"SESSION_REPLACED") before closing socket
                 tokio::time::sleep(std::time::Duration::from_millis(25)).await;
                 break;
             }
@@ -2542,15 +2999,27 @@ async fn handle_ws_connection<S: StoragePort + 'static>(
                 let Some(Ok(frame)) = maybe_frame else {
                     break;
                 };
+                if rate_window_start.elapsed() >= std::time::Duration::from_secs(1) {
+                    rate_window_start = std::time::Instant::now();
+                    rate_count = 0;
+                }
+                rate_count = rate_count.saturating_add(1);
+                if rate_count > MAX_WS_MSGS_PER_SEC {
+                    warn!(%session_id, rate_count, "WS ingress rate limit exceeded; dropping frame");
+                    continue;
+                }
                 match frame {
                     Message::Text(txt) => match serde_json::from_str::<ClientMessage>(&txt) {
                         Ok(msg) => state.handle_client_message(session_id, msg),
                         Err(e) => warn!(%session_id, "invalid json client message: {e}"),
                     },
-                    Message::Binary(bin) => match decode_frame::<ClientMessage>(&bin) {
-                        Ok((_, _, msg)) => state.handle_client_message(session_id, msg),
-                        Err(e) => warn!(%session_id, "invalid binary client frame: {e}"),
-                    },
+                    Message::Binary(bin) => {
+                        use_binary_msgpack.store(true, Ordering::Relaxed);
+                        match decode_frame::<ClientMessage>(&bin) {
+                            Ok((_, _, msg)) => state.handle_client_message(session_id, msg),
+                            Err(e) => warn!(%session_id, "invalid binary client frame: {e}"),
+                        }
+                    }
                     Message::Close(_) => break,
                     _ => {}
                 }
@@ -2563,7 +3032,12 @@ async fn handle_ws_connection<S: StoragePort + 'static>(
     let removed = state.sessions.write().unwrap().remove(&session_id);
     if let Some(s) = removed {
         if let Some(cid) = s.character_id {
+            // P0: Persist final character transform/health/armor to SQLite on disconnect
+            let _ = state
+                .domain
+                .update_spatial_position(cid, s.transform, s.health, s.armor, true);
             state.domain.remove_from_spatial(cid);
+            state.cleanup_session_vehicles(cid);
         }
         let ctx = EventContext {
             session_id,
@@ -2642,6 +3116,7 @@ pub fn build_router<S: StoragePort + 'static>(state: Arc<RpServerState<S>>) -> R
         .route("/api/admin/damage", post(handle_admin_damage::<S>))
         .route("/api/admin/invincible", post(handle_admin_invincible::<S>))
         .route("/api/admin/clock", post(handle_admin_clock::<S>))
+        .route("/api/admin/weather", post(handle_admin_weather::<S>))
         .route("/api/admin/wanted", post(handle_admin_wanted::<S>))
         .route("/api/admin/weapon", post(handle_admin_weapon::<S>))
         .route("/api/admin/action", post(handle_admin_action::<S>))
@@ -2673,6 +3148,8 @@ pub fn build_router<S: StoragePort + 'static>(state: Arc<RpServerState<S>>) -> R
     let mut app = Router::new()
         .route("/health", get(handle_health))
         .route("/api/status", get(handle_status::<S>))
+        .route("/api/auth/register", post(handle_auth_register::<S>))
+        .route("/api/auth/login", post(handle_auth_login::<S>))
         .route("/api/world", get(handle_world::<S>))
         .route("/api/player", get(handle_player::<S>))
         .route("/api/player/assets", get(handle_player_assets::<S>))
@@ -2755,6 +3232,7 @@ async fn handle_admin_bans_add<S: StoragePort + 'static>(
         banned_at_ms: Utc::now().timestamp_millis(),
         expires_at_ms: None,
     });
+    state.persist_ban_record(&rec);
     if let Some(sid) = req.session_id {
         state.enforce_ban(BanVerdict {
             session_id: sid,
@@ -2771,6 +3249,10 @@ async fn handle_admin_bans_unban<S: StoragePort + 'static>(
     let removed = state
         .bans
         .unban(req.account_id, req.username.as_deref());
+    let _ = state
+        .domain
+        .storage()
+        .delete_bans(req.account_id, req.username.as_deref());
     Json(serde_json::json!({ "ok": true, "removed": removed }))
 }
 

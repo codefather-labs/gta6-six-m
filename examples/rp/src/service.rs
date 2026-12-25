@@ -23,6 +23,10 @@ impl<S: StoragePort> RpDomainService<S> {
         }
     }
 
+    pub fn storage(&self) -> &Arc<S> {
+        &self.storage
+    }
+
     pub fn register_resource_handler<F>(&self, event_name: impl Into<String>, handler: F)
     where
         F: Fn(&ResourceEvent) + Send + Sync + 'static,
@@ -102,6 +106,7 @@ impl<S: StoragePort> RpDomainService<S> {
                 heading: 0.0,
                 on_foot: true,
                 vehicle_id: None,
+                seat_index: None,
             },
         };
         self.storage.create_character(&character)?;
