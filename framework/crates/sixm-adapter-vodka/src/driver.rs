@@ -1000,19 +1000,36 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
             ctx.reset();
             ctx.push_u32(model_hash);
             if self.invoker.invoke(NativeId::HasModelLoaded, &mut ctx) && ctx.result_bool() {
-                // Spawn remote ped via PED::_CREATE_PED_WITH_FLAGS using RAGE 9 128-bit handle + ScrVec3 ABI
+                // Binary-verified RAGE 9 1.0.2.1 PED::_CREATE_PED_WITH_FLAGS (0x04BC9040) 12-slot ABI:
+                // [+0x00]=u32 model_hash, [+0x08..+0x18]=ScrVec3 pos, [+0x18]=f32 heading,
+                // [+0x20]=bool isNet, [+0x28]=bool bScriptHostPed, [+0x30]=bool, [+0x38]=u64,
+                // [+0x40]=bool, [+0x48]=u64, [+0x50]=u64, [+0x58]=u32 flags -> ret[0]=handle
                 ctx.reset();
-                ctx.push_i32(4); // PED_TYPE_CIVMALE
                 ctx.push_u32(model_hash);
                 ctx.push_vec3(transform.position);
                 ctx.push_f32(transform.heading);
                 ctx.push_bool(false);
                 ctx.push_bool(true);
-                let handle = if self.invoker.invoke(NativeId::CreatePedWithFlags, &mut ctx)
-                    && ctx.result_handle().is_valid()
-                {
-                    ctx.result_handle()
+                ctx.push_bool(false);
+                ctx.push_u64(0);
+                ctx.push_bool(false);
+                ctx.push_u64(0);
+                ctx.push_u64(0);
+                ctx.push_u32(0);
+                let ok_invoke = self.invoker.invoke(NativeId::CreatePedWithFlags, &mut ctx);
+                let raw_handle = ctx.result_handle();
+                let handle = if ok_invoke && raw_handle.is_valid() {
+                    crate::append_log_line(&format!(
+                        "[remote_ped] SPAWNED id={} model=0x{:08x} handle=0x{:016x}:{:016x} pos=({:.1},{:.1},{:.1})",
+                        id, model_hash, raw_handle.hi, raw_handle.lo,
+                        transform.position.x, transform.position.y, transform.position.z
+                    ));
+                    raw_handle
                 } else {
+                    crate::append_log_line(&format!(
+                        "[remote_ped] FALLBACK_SYNTHETIC id={} model=0x{:08x} ok_invoke={} raw_lo=0x{:x}",
+                        id, model_hash, ok_invoke, raw_handle.lo
+                    ));
                     st.next_synthetic_handle += 1;
                     EntityHandle128 {
                         lo: st.next_synthetic_handle as u64,
