@@ -371,6 +371,9 @@ fn apply_server_message<B: GameBackend>(
         } => {
             backend.teleport_local(position, heading, wait_for_idle);
         }
+        ServerMessage::AdminCommand { action, .. } => {
+            backend.execute_admin_action(action);
+        }
         ServerMessage::Error { message, .. } => {
             backend.show_native_notification(&format!("Server Error: {message}"));
         }

@@ -166,3 +166,60 @@ async fn game_event_contract_loopback_with_callback() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn admin_action_loopback_with_callback() {
+    use sixm_protocol::AdminAction;
+    let actions = vec![
+        AdminAction::SetHealth { health: 170 },
+        AdminAction::ApplyDamage {
+            health_damage: 25,
+            armor_damage: 10,
+        },
+        AdminAction::SetInvincible { invincible: false },
+        AdminAction::SetClockTime {
+            hours: 22,
+            minutes: 15,
+            seconds: 0,
+        },
+        AdminAction::ClearWantedLevel,
+        AdminAction::SetWantedDisabled { disabled: true },
+        AdminAction::SetMaxWantedLevel { max_level: 5 },
+        AdminAction::SetCurrentWeapon {
+            weapon_hash: 0x1B06D571,
+            equip_now: true,
+        },
+        AdminAction::TaskJump,
+        AdminAction::SetVelocity {
+            velocity: Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 8.5,
+            },
+        },
+        AdminAction::FreezePosition { frozen: false },
+        AdminAction::ClearTasks,
+    ];
+    for action in &actions {
+        let msg = ServerMessage::AdminCommand {
+            target_entity_id: None,
+            action: action.clone(),
+        };
+        let j = encode_frame(&msg, FrameCodec::Json).unwrap();
+        let (_, _, dj): (u16, FrameCodec, ServerMessage) = decode_frame(&j).unwrap();
+        assert_eq!(dj, msg);
+
+        let m = encode_frame(&msg, FrameCodec::MsgPack).unwrap();
+        let (_, _, dm): (u16, FrameCodec, ServerMessage) = decode_frame(&m).unwrap();
+        assert_eq!(dm, msg);
+    }
+
+    maybe_emit_debug_callback(
+        "sixm-admin-proto",
+        &format!(
+            "SixM AdminAction protocol verified: all {} AdminAction variants round-tripped via JSON and MsgPack",
+            actions.len()
+        ),
+    )
+    .await;
+}

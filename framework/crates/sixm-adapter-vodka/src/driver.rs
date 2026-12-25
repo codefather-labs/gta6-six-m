@@ -9,7 +9,8 @@ use crate::signatures::scarlett_1_0_2_1::{
 };
 use sixm_client_core::LocalPlayerSample;
 use sixm_protocol::{
-    EntityTransform, GameEvent, PlayerMotionFlags, PlayerTelemetrySnapshot, Vec3, WorldClockDto,
+    AdminAction, EntityTransform, GameEvent, PlayerMotionFlags, PlayerTelemetrySnapshot, Vec3,
+    WorldClockDto,
 };
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -769,6 +770,9 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                         st.pending_teleport = Some((*position, *heading, true));
                     }
                 }
+                GameTickCommand::AdminAction(action) => {
+                    self.apply_admin_action(&mut ctx, ped, action);
+                }
             }
         }
 
@@ -853,6 +857,125 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                 );
             }
         }
+    }
+
+    fn apply_admin_action(
+        &self,
+        ctx: &mut NativeContext,
+        ped: EntityHandle128,
+        action: &AdminAction,
+    ) {
+        match action {
+            AdminAction::SetHealth { health } => {
+                // Binary-verified ENTITY::SET_ENTITY_HEALTH (0x03C13BE0):
+                // (EntityHandle128, u16 health, EntityHandle128 killer, bool p3, bool p4)
+                ctx.reset();
+                ctx.push_handle(ped);
+                ctx.push_u32(*health as u32);
+                ctx.push_handle(EntityHandle128::default());
+                ctx.push_bool(false);
+                ctx.push_bool(false);
+                self.invoker.invoke(NativeId::SetEntityHealth, ctx);
+            }
+            AdminAction::ApplyDamage {
+                health_damage,
+                armor_damage,
+            } => {
+                // Binary-verified PED::APPLY_DAMAGE_TO_PED (0x04BD88B0):
+                // (EntityHandle128, i32 dmg, i32 armorDmg, EntityHandle128 killer, bool p4, u32 weaponHash)
+                ctx.reset();
+                ctx.push_handle(ped);
+                ctx.push_i32(*health_damage as i32);
+                ctx.push_i32(*armor_damage as i32);
+                ctx.push_handle(EntityHandle128::default());
+                ctx.push_bool(false);
+                ctx.push_u32(0);
+                self.invoker.invoke(NativeId::ApplyDamageToPed, ctx);
+            }
+            AdminAction::SetInvincible { invincible } => {
+                ctx.reset();
+                ctx.push_i32(0);
+                ctx.push_bool(*invincible);
+                self.invoker.invoke(NativeId::SetPlayerInvincible, ctx);
+
+                ctx.reset();
+                ctx.push_handle(ped);
+                ctx.push_bool(*invincible);
+                self.invoker.invoke(NativeId::SetEntityInvincible, ctx);
+            }
+            AdminAction::SetClockTime {
+                hours,
+                minutes,
+                seconds,
+            } => {
+                // Binary-verified CLOCK::SET_CLOCK_TIME (0x03CD69A0): (i32, i32, i32, bool)
+                ctx.reset();
+                ctx.push_i32((*hours).min(23) as i32);
+                ctx.push_i32((*minutes).min(59) as i32);
+                ctx.push_i32((*seconds).min(59) as i32);
+                ctx.push_bool(false);
+                self.invoker.invoke(NativeId::SetClockTime, ctx);
+            }
+            AdminAction::ClearWantedLevel => {
+                ctx.reset();
+                ctx.push_handle(ped);
+                self.invoker.invoke(NativeId::ClearPlayerWantedLevel, ctx);
+            }
+            AdminAction::SetWantedDisabled { disabled } => {
+                ctx.reset();
+                ctx.push_handle(ped);
+                ctx.push_bool(*disabled);
+                self.invoker
+                    .invoke(NativeId::SetDisablePlayerWantedLevel, ctx);
+            }
+            AdminAction::SetMaxWantedLevel { max_level } => {
+                ctx.reset();
+                ctx.push_i32((*max_level).min(6) as i32);
+                self.invoker.invoke(NativeId::SetMaxWantedLevel2, ctx);
+            }
+            AdminAction::SetCurrentWeapon {
+                weapon_hash,
+                equip_now,
+            } => {
+                // Binary-verified WEAPON::SET_CURRENT_PED_WEAPON (0x04A8ECA0):
+                // (EntityHandle128, u32 hash, bool equipNow, i32 attachPt, bool p4, bool p5, i32 p6)
+                ctx.reset();
+                ctx.push_handle(ped);
+                ctx.push_u32(*weapon_hash);
+                ctx.push_bool(*equip_now);
+                ctx.push_i32(0);
+                ctx.push_bool(false);
+                ctx.push_bool(false);
+                ctx.push_i32(0);
+                self.invoker.invoke(NativeId::SetCurrentPedWeapon, ctx);
+            }
+            AdminAction::TaskJump => {
+                ctx.reset();
+                ctx.push_handle(ped);
+                self.invoker.invoke(NativeId::TaskJump, ctx);
+            }
+            AdminAction::SetVelocity { velocity } => {
+                ctx.reset();
+                ctx.push_handle(ped);
+                ctx.push_vec3(*velocity);
+                self.invoker.invoke(NativeId::SetEntityVelocity, ctx);
+            }
+            AdminAction::FreezePosition { frozen } => {
+                ctx.reset();
+                ctx.push_handle(ped);
+                ctx.push_bool(*frozen);
+                self.invoker.invoke(NativeId::FreezeEntityPosition, ctx);
+            }
+            AdminAction::ClearTasks => {
+                ctx.reset();
+                ctx.push_handle(ped);
+                self.invoker.invoke(NativeId::ClearPedTasksImmediately, ctx);
+            }
+        }
+        crate::append_log_line(&format!(
+            "[admin_action] executed ped=0x{:016x}:{:016x} action={:?}",
+            ped.hi, ped.lo, action
+        ));
     }
 
     fn apply_entity_transform(&self, ctx: &mut NativeContext, handle: i32, tf: EntityTransform) {

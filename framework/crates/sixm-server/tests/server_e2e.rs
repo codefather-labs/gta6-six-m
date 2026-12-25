@@ -571,3 +571,95 @@ async fn server_read_only_game_data_api_serves_world_player_entities_and_filtere
     drop(ws);
     running.shutdown();
 }
+
+#[tokio::test]
+async fn server_admin_control_api_dispatches_all_state_mutations_and_catalog() {
+    let storage = Arc::new(SqliteStorage::open_in_memory().unwrap());
+    let domain = Arc::new(RpDomainService::new(storage, 150.0));
+
+    let mut cfg = ServerConfig::from_env();
+    cfg.bind_addr = "127.0.0.1:0".into();
+    cfg.tick_rate_hz = 20;
+    cfg.debug_mode = false;
+    cfg.step_debug = false;
+
+    let state = RpServerState::new(cfg, domain);
+    let running = spawn_server(state.clone()).await.unwrap();
+    let base_http = format!("http://{}", running.addr);
+    let ws_url = format!("ws://{}/ws", running.addr);
+
+    let (mut ws, _) = connect_async(&ws_url).await.unwrap();
+    send_json(
+        &mut ws,
+        &ClientMessage::Hello {
+            protocol_version: PROTOCOL_VERSION,
+            adapter_name: "vodka-scarlett".into(),
+            build_tag: "scarlett-vodka-1.0.2.1".into(),
+        },
+    )
+    .await;
+    let _ = recv_matching(&mut ws, |m| matches!(m, ServerMessage::Welcome { .. })).await;
+
+    let http = reqwest::Client::new();
+
+    // 1. GET /api/admin/catalog
+    let catalog: serde_json::Value = http
+        .get(format!("{base_http}/api/admin/catalog"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(catalog.as_array().unwrap().len(), 9);
+
+    // 2. Dispatch health, damage, clock, wanted, weapon, action (jump)
+    for (path, payload) in [
+        ("/api/admin/health", serde_json::json!({ "health": 150 })),
+        (
+            "/api/admin/damage",
+            serde_json::json!({ "health_damage": 20, "armor_damage": 5 }),
+        ),
+        (
+            "/api/admin/clock",
+            serde_json::json!({ "hours": 21, "minutes": 30, "seconds": 0 }),
+        ),
+        ("/api/admin/wanted", serde_json::json!({ "clear": true })),
+        (
+            "/api/admin/weapon",
+            serde_json::json!({ "weapon_hash": 0x1B06D571u32, "equip_now": true }),
+        ),
+        ("/api/admin/action", serde_json::json!({ "action": "jump" })),
+    ] {
+        let resp: serde_json::Value = http
+            .post(format!("{base_http}{path}"))
+            .json(&payload)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(resp["ok"].as_bool(), Some(true), "failed endpoint {path}");
+
+        let msg = recv_matching(&mut ws, |m| matches!(m, ServerMessage::AdminCommand { .. })).await;
+        assert!(matches!(msg, ServerMessage::AdminCommand { .. }));
+    }
+
+    if std::env::var("MULTITOOL_DEBUG_MODE").unwrap_or_default() == "1" {
+        if let Ok(url) = std::env::var("MULTITOOL_CALLBACK_URL") {
+            if !url.is_empty() {
+                let body = serde_json::json!({
+                    "uuid": Uuid::new_v4().to_string(),
+                    "type": "notification",
+                    "label": "sixm-admin-server",
+                    "text": "SixM Admin Control HTTP API verified: /api/admin/catalog (9 endpoints) + live WS AdminCommand dispatch for health, damage, clock, wanted, weapon, jump",
+                });
+                let _ = http.post(&url).json(&body).send().await;
+            }
+        }
+    }
+
+    drop(ws);
+    running.shutdown();
+}

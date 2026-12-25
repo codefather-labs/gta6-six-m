@@ -1,6 +1,6 @@
 use futures_util::{SinkExt, StreamExt};
 use sixm_adapter_mock::MockGameBackend;
-use sixm_client_core::{start_client_runtime, ClientConfig, LocalPlayerSample};
+use sixm_client_core::{start_client_runtime, ClientConfig, GameBackend, LocalPlayerSample};
 use rp_domain::{RpDomainService, SqliteStorage};
 use sixm_protocol::{
     ChatChannel, ClientMessage, EntityTransform, GameEvent, GameEventKind, NuiEnvelope, Vec3,
@@ -351,6 +351,29 @@ async fn mock_game_events_flow_from_backend_to_server_and_nui_with_callback() {
             telemetry_count,
             nui_event_count
         ),
+    )
+    .await;
+
+    // Also verify AdminCommand execution in MockGameBackend emits OnJump + OnWeaponChange + damage
+    backend.execute_admin_action(sixm_protocol::AdminAction::TaskJump);
+    backend.execute_admin_action(sixm_protocol::AdminAction::SetCurrentWeapon {
+        weapon_hash: 0x1B06D571,
+        equip_now: true,
+    });
+    backend.execute_admin_action(sixm_protocol::AdminAction::SetHealth { health: 170 });
+    backend.execute_admin_action(sixm_protocol::AdminAction::ApplyDamage {
+        health_damage: 30,
+        armor_damage: 0,
+    });
+    let admin_ev: Vec<GameEventKind> = backend.drain_events().into_iter().map(|e| e.kind).collect();
+    assert!(admin_ev.contains(&GameEventKind::OnJump));
+    assert!(admin_ev.contains(&GameEventKind::OnWeaponChange));
+    assert!(admin_ev.contains(&GameEventKind::OnTakeHit));
+    assert_eq!(backend.read_local_player().health, 140);
+
+    maybe_emit_debug_callback(
+        "sixm-admin-client",
+        "SixM client AdminAction pipeline verified: TaskJump -> OnJump, SetCurrentWeapon -> OnWeaponChange, SetHealth/ApplyDamage -> OnTakeHit (170->140)",
     )
     .await;
 

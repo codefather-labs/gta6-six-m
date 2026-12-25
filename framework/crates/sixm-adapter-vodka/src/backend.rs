@@ -169,6 +169,7 @@ impl VodkaGameBackend {
                         sample.transform.heading = *h;
                     }
                 }
+                GameTickCommand::AdminAction(_) => {}
             }
         }
         if self
@@ -251,5 +252,9 @@ impl GameBackend for VodkaGameBackend {
 
     fn teleport_local(&self, position: sixm_protocol::Vec3, heading: Option<f32>, wait_for_idle: bool) {
         self.queue.push_teleport(position, heading, wait_for_idle);
+    }
+
+    fn execute_admin_action(&self, action: sixm_protocol::AdminAction) {
+        self.queue.push_admin_action(action);
     }
 }

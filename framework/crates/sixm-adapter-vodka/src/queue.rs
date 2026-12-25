@@ -1,4 +1,4 @@
-use sixm_protocol::{EntityTransform, Vec3};
+use sixm_protocol::{AdminAction, EntityTransform, Vec3};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use uuid::Uuid;
@@ -28,6 +28,7 @@ pub enum GameTickCommand {
         heading: Option<f32>,
         wait_for_idle: bool,
     },
+    AdminAction(AdminAction),
 }
 
 #[derive(Debug)]
@@ -111,6 +112,15 @@ impl TickCommandQueue {
             heading,
             wait_for_idle,
         });
+    }
+
+    pub fn push_admin_action(&self, action: AdminAction) {
+        let mut g = self.inner.lock().unwrap();
+        if g.ordered.len() >= g.capacity {
+            g.ordered.pop_front();
+            g.dropped_count += 1;
+        }
+        g.ordered.push_back(GameTickCommand::AdminAction(action));
     }
 
     /// Drains up to `max_commands` items for execution on the game script thread.

@@ -527,6 +527,52 @@ pub enum ClientMessage {
     },
 }
 
+/// Gamemode-agnostic admin/debug state-mutation commands dispatched from `sixm-server`
+/// to any connected client adapter (`ServerMessage::AdminCommand`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum AdminAction {
+    SetHealth {
+        health: u16,
+    },
+    ApplyDamage {
+        health_damage: u16,
+        armor_damage: u16,
+    },
+    SetInvincible {
+        invincible: bool,
+    },
+    SetClockTime {
+        hours: u8,
+        minutes: u8,
+        seconds: u8,
+    },
+    ClearWantedLevel,
+    SetWantedDisabled {
+        disabled: bool,
+    },
+    SetMaxWantedLevel {
+        max_level: u8,
+    },
+    SetCurrentWeapon {
+        weapon_hash: u32,
+        #[serde(default = "default_true")]
+        equip_now: bool,
+    },
+    TaskJump,
+    SetVelocity {
+        velocity: Vec3,
+    },
+    FreezePosition {
+        frozen: bool,
+    },
+    ClearTasks,
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMessage {
@@ -567,6 +613,11 @@ pub enum ServerMessage {
         heading: Option<f32>,
         #[serde(default)]
         wait_for_idle: bool,
+    },
+    AdminCommand {
+        #[serde(default)]
+        target_entity_id: Option<Uuid>,
+        action: AdminAction,
     },
     Error {
         code: String,

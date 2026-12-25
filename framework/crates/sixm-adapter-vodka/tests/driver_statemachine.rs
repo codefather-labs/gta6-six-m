@@ -412,3 +412,74 @@ async fn extended_telemetry_and_callbacks_drive_motion_combat_vehicle_wanted_wea
     )
     .await;
 }
+
+#[tokio::test]
+async fn admin_actions_invoke_all_binary_verified_state_mutating_natives() {
+    use sixm_protocol::AdminAction;
+    let called = Arc::new(Mutex::new(Vec::<NativeId>::new()));
+
+    struct RecordingInvoker(Arc<Mutex<Vec<NativeId>>>);
+    impl NativeInvoker for RecordingInvoker {
+        fn invoke(&self, id: NativeId, ctx: &mut NativeContext) -> bool {
+            self.0.lock().unwrap().push(id);
+            if id == NativeId::PlayerPedId {
+                ctx.set_return_i32(99);
+            }
+            true
+        }
+    }
+
+    let engine = DirectScarlettEngine::new(RecordingInvoker(called.clone()));
+    let cmds = vec![
+        GameTickCommand::AdminAction(AdminAction::SetHealth { health: 150 }),
+        GameTickCommand::AdminAction(AdminAction::ApplyDamage {
+            health_damage: 25,
+            armor_damage: 10,
+        }),
+        GameTickCommand::AdminAction(AdminAction::SetInvincible { invincible: false }),
+        GameTickCommand::AdminAction(AdminAction::SetClockTime {
+            hours: 23,
+            minutes: 55,
+            seconds: 0,
+        }),
+        GameTickCommand::AdminAction(AdminAction::ClearWantedLevel),
+        GameTickCommand::AdminAction(AdminAction::SetWantedDisabled { disabled: true }),
+        GameTickCommand::AdminAction(AdminAction::SetMaxWantedLevel { max_level: 5 }),
+        GameTickCommand::AdminAction(AdminAction::SetCurrentWeapon {
+            weapon_hash: 0x1B06D571,
+            equip_now: true,
+        }),
+        GameTickCommand::AdminAction(AdminAction::TaskJump),
+        GameTickCommand::AdminAction(AdminAction::SetVelocity {
+            velocity: Vec3 { x: 0.0, y: 0.0, z: 5.0 },
+        }),
+        GameTickCommand::AdminAction(AdminAction::FreezePosition { frozen: false }),
+        GameTickCommand::AdminAction(AdminAction::ClearTasks),
+    ];
+    engine.step_tick_commands(&cmds);
+
+    let list = called.lock().unwrap().clone();
+    for expected in [
+        NativeId::SetEntityHealth,
+        NativeId::ApplyDamageToPed,
+        NativeId::SetPlayerInvincible,
+        NativeId::SetEntityInvincible,
+        NativeId::SetClockTime,
+        NativeId::ClearPlayerWantedLevel,
+        NativeId::SetDisablePlayerWantedLevel,
+        NativeId::SetMaxWantedLevel2,
+        NativeId::SetCurrentPedWeapon,
+        NativeId::TaskJump,
+        NativeId::SetEntityVelocity,
+        NativeId::FreezeEntityPosition,
+        NativeId::ClearPedTasksImmediately,
+    ] {
+        assert!(list.contains(&expected), "expected native {:?} to be called", expected);
+    }
+
+    maybe_emit_debug_callback(
+        "sixm-admin-vodka",
+        "SixM vodka AdminAction executor verified: all 12 AdminAction variants invoked exact binary-verified RAGE 9 natives (60 total verified natives)",
+    )
+    .await;
+}

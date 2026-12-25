@@ -2,8 +2,9 @@ pub mod bot;
 
 use sixm_client_core::{GameBackend, LocalPlayerSample};
 use sixm_protocol::{
-    DamageEventData, DeathEventData, EntityTransform, GameEvent, GameEventKind, HitEventData,
-    PlayerMotionFlags, PlayerTelemetrySnapshot, SpawnEventData, WorldClockDto,
+    AdminAction, CharacterStateEventData, DamageEventData, DeathEventData, EntityTransform,
+    GameEvent, GameEventKind, HitEventData, PlayerMotionFlags, PlayerTelemetrySnapshot,
+    SpawnEventData, WeaponChangeEventData, WorldClockDto,
 };
 use std::collections::HashMap;
 use std::sync::RwLock;
@@ -254,6 +255,56 @@ impl GameBackend for MockGameBackend {
             tick: 1,
             timestamp_ms: now_unix_ms(),
         })
+    }
+
+    fn execute_admin_action(&self, action: AdminAction) {
+        let ts = now_unix_ms();
+        match action {
+            AdminAction::SetHealth { health } => {
+                let mut local = self.local.write().unwrap();
+                local.health = health;
+            }
+            AdminAction::ApplyDamage {
+                health_damage,
+                armor_damage,
+            } => {
+                self.simulate_hit_and_damage(health_damage, armor_damage);
+            }
+            AdminAction::TaskJump => {
+                let local = *self.local.read().unwrap();
+                if let Ok(ev) = GameEvent::with_typed_payload(
+                    GameEventKind::OnJump,
+                    ts,
+                    &CharacterStateEventData {
+                        position: local.transform.position,
+                        heading: local.transform.heading,
+                        state: "jump".into(),
+                        ped_handle: 1,
+                    },
+                ) {
+                    self.push_event(ev);
+                }
+            }
+            AdminAction::SetCurrentWeapon { weapon_hash, .. } => {
+                let local = *self.local.read().unwrap();
+                if let Ok(ev) = GameEvent::with_typed_payload(
+                    GameEventKind::OnWeaponChange,
+                    ts,
+                    &WeaponChangeEventData {
+                        old_weapon_hash: 0,
+                        new_weapon_hash: weapon_hash,
+                        position: local.transform.position,
+                        ped_handle: 1,
+                    },
+                ) {
+                    self.push_event(ev);
+                }
+            }
+            AdminAction::SetVelocity { velocity } => {
+                self.local.write().unwrap().transform.velocity = velocity;
+            }
+            _ => {}
+        }
     }
 }
 

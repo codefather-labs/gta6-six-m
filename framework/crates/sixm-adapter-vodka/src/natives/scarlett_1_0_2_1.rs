@@ -52,6 +52,16 @@ pub enum NativeId {
     GetVehicleEngineHealth,
     GetCurrentPedWeapon,
     GetBestPedWeapon,
+    SetEntityHealth,
+    ApplyDamageToPed,
+    SetClockTime,
+    AdvanceClockTimeTo,
+    SetCurrentPedWeapon,
+    ClearPlayerWantedLevel,
+    SetDisablePlayerWantedLevel,
+    SetMaxWantedLevel2,
+    TaskJump,
+    SetPedIntoVehicle,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -62,7 +72,7 @@ pub struct NativeEntry {
     pub rva: u32,
 }
 
-/// 50 binary-verified RAGE 9 native handler RVAs for `Game/game_scarlett_master.exe` (`1.0.2.1`,
+/// 60 binary-verified RAGE 9 native handler RVAs for `Game/game_scarlett_master.exe` (`1.0.2.1`,
 /// SHA-256 `e95020b2fa4a721db3df59fdecf75621730ac559d8835252f6c3b658d5a08993`).
 pub const SCARLETT_1_0_2_1_NATIVES: &[NativeEntry] = &[
     NativeEntry { id: NativeId::PlayerId, name: "PLAYER::PLAYER_ID", hash: 0xBE0F39BFDF49C015, rva: 0x022D_3120 },
@@ -115,6 +125,16 @@ pub const SCARLETT_1_0_2_1_NATIVES: &[NativeEntry] = &[
     NativeEntry { id: NativeId::GetVehicleEngineHealth, name: "VEHICLE::GET_VEHICLE_ENGINE_HEALTH", hash: 0xBC4DDF7E6F240053, rva: 0x04A8_65D0 },
     NativeEntry { id: NativeId::GetCurrentPedWeapon, name: "WEAPON::GET_CURRENT_PED_WEAPON", hash: 0x465FE2ABC5781BB4, rva: 0x04A8_2950 },
     NativeEntry { id: NativeId::GetBestPedWeapon, name: "WEAPON::GET_BEST_PED_WEAPON", hash: 0x7477751D7B7C1671, rva: 0x04A8_21A0 },
+    NativeEntry { id: NativeId::SetEntityHealth, name: "ENTITY::SET_ENTITY_HEALTH", hash: 0x742054EA53D89812, rva: 0x03C1_3BE0 },
+    NativeEntry { id: NativeId::ApplyDamageToPed, name: "PED::APPLY_DAMAGE_TO_PED", hash: 0x29C0E72B968EA831, rva: 0x04BD_88B0 },
+    NativeEntry { id: NativeId::SetClockTime, name: "CLOCK::SET_CLOCK_TIME", hash: 0x04D21127C5AD3A60, rva: 0x03CD_69A0 },
+    NativeEntry { id: NativeId::AdvanceClockTimeTo, name: "CLOCK::ADVANCE_CLOCK_TIME_TO", hash: 0x1772F4E2FE7B8AF5, rva: 0x03CC_D7E0 },
+    NativeEntry { id: NativeId::SetCurrentPedWeapon, name: "WEAPON::SET_CURRENT_PED_WEAPON", hash: 0xAB6883F352096D4D, rva: 0x04A8_ECA0 },
+    NativeEntry { id: NativeId::ClearPlayerWantedLevel, name: "PLAYER::CLEAR_PLAYER_WANTED_LEVEL", hash: 0x6D738559B1B46693, rva: 0x03E8_3400 },
+    NativeEntry { id: NativeId::SetDisablePlayerWantedLevel, name: "PLAYER::_SET_DISABLE_PLAYER_WANTED_LEVEL", hash: 0xC6E004E4798B2EC7, rva: 0x03E9_1860 },
+    NativeEntry { id: NativeId::SetMaxWantedLevel2, name: "PLAYER::_SET_MAX_WANTED_LEVEL_2", hash: 0xEA51341D15921F32, rva: 0x03E9_0BC0 },
+    NativeEntry { id: NativeId::TaskJump, name: "TASK::TASK_JUMP", hash: 0xFB1F984EF51BF79E, rva: 0x044C_6EF0 },
+    NativeEntry { id: NativeId::SetPedIntoVehicle, name: "PED::SET_PED_INTO_VEHICLE", hash: 0x61E3F9C208A4F29D, rva: 0x04BF_8EA0 },
 ];
 
 pub fn lookup_native_rva(id: NativeId) -> Option<u32> {

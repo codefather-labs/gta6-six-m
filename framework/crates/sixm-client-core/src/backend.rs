@@ -1,4 +1,4 @@
-use sixm_protocol::{EntityTransform, GameEvent, PlayerTelemetrySnapshot, Vec3};
+use sixm_protocol::{AdminAction, EntityTransform, GameEvent, PlayerTelemetrySnapshot, Vec3};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -52,4 +52,7 @@ pub trait GameBackend: Send + Sync + 'static {
     /// Requests teleporting the local player ped to `position` (and optional `heading`).
     /// When `wait_for_idle` is true, the adapter defers teleport until the character enters `OnIdle`.
     fn teleport_local(&self, _position: Vec3, _heading: Option<f32>, _wait_for_idle: bool) {}
+
+    /// Executes an authoritative server-dispatched `AdminAction` on the local game adapter.
+    fn execute_admin_action(&self, _action: AdminAction) {}
 }

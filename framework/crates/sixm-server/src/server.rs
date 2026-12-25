@@ -604,8 +604,9 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                 let is_idle = stamped.kind == GameEventKind::OnIdle;
                 self.broadcast_game_event(stamped);
 
-                // Autonomous spawn-on-idle protocol: on a real player's first OnIdle callback,
-                // automatically teleport them to the configured default spawn point from spawn_points.json.
+                // Autonomous spawn-on-idle protocol: on a real player's first post-cutscene OnIdle
+                // (health >= 150 or after initial loading ped settles), automatically teleport them
+                // to the configured default spawn point from spawn_points.json.
                 if is_idle && self.config.auto_teleport_on_idle {
                     let mut sessions = self.sessions.write().unwrap();
                     if let Some(sess) = sessions.get_mut(&session_id) {
@@ -614,7 +615,13 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                             .as_deref()
                             .map(|n| n.to_ascii_lowercase().contains("bot"))
                             .unwrap_or(false);
-                        if !is_bot && !sess.auto_spawn_teleported {
+                        let post_intro_ready = sess.health >= 150
+                            || sess
+                                .telemetry
+                                .as_ref()
+                                .map(|t| t.tick > 500 && !t.motion.is_cutscene)
+                                .unwrap_or(false);
+                        if !is_bot && !sess.auto_spawn_teleported && post_intro_ready {
                             sess.auto_spawn_teleported = true;
                             let pos = self.config.default_spawn;
                             let hdg = self.config.default_spawn_heading;
@@ -910,6 +917,437 @@ pub struct EventCatalogResponse {
     pub kinds: Vec<&'static str>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct AdminHealthRequest {
+    #[serde(default)]
+    pub session_id: Option<Uuid>,
+    pub health: u16,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AdminDamageRequest {
+    #[serde(default)]
+    pub session_id: Option<Uuid>,
+    #[serde(default)]
+    pub health_damage: u16,
+    #[serde(default)]
+    pub armor_damage: u16,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AdminInvincibleRequest {
+    #[serde(default)]
+    pub session_id: Option<Uuid>,
+    pub invincible: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AdminClockRequest {
+    #[serde(default)]
+    pub session_id: Option<Uuid>,
+    pub hours: u8,
+    pub minutes: u8,
+    #[serde(default)]
+    pub seconds: u8,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AdminWantedRequest {
+    #[serde(default)]
+    pub session_id: Option<Uuid>,
+    #[serde(default)]
+    pub clear: bool,
+    #[serde(default)]
+    pub disabled: Option<bool>,
+    #[serde(default)]
+    pub max_level: Option<u8>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AdminWeaponRequest {
+    #[serde(default)]
+    pub session_id: Option<Uuid>,
+    pub weapon_hash: u32,
+    #[serde(default = "default_true_bool")]
+    pub equip_now: bool,
+}
+
+fn default_true_bool() -> bool {
+    true
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AdminActionRequest {
+    #[serde(default)]
+    pub session_id: Option<Uuid>,
+    pub action: String,
+    #[serde(default)]
+    pub velocity: Option<sixm_protocol::Vec3>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AdminMoneyRequest {
+    #[serde(default)]
+    pub character_id: Option<Uuid>,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub cash_delta: i64,
+    #[serde(default)]
+    pub bank_delta: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AdminCommandResponse {
+    pub ok: bool,
+    pub target_session_id: Option<Uuid>,
+    pub action: String,
+    pub message: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AdminEndpointDoc {
+    pub method: &'static str,
+    pub path: &'static str,
+    pub description: &'static str,
+    pub triggers_callbacks: &'static [&'static str],
+}
+
+fn dispatch_admin_to_session<S: StoragePort + 'static>(
+    state: &RpServerState<S>,
+    requested_sid: Option<Uuid>,
+    action: sixm_protocol::AdminAction,
+    label: &str,
+) -> (StatusCode, Json<AdminCommandResponse>) {
+    let sessions = state.sessions.read().unwrap();
+    let target = if let Some(sid) = requested_sid {
+        sessions.get(&sid)
+    } else {
+        sessions
+            .values()
+            .find(|s| {
+                !s.display_name
+                    .as_deref()
+                    .map(|n| n.to_ascii_lowercase().contains("bot"))
+                    .unwrap_or(false)
+            })
+            .or_else(|| sessions.values().next())
+    };
+    let Some(sess) = target else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(AdminCommandResponse {
+                ok: false,
+                target_session_id: None,
+                action: label.into(),
+                message: "no matching connected session found".into(),
+            }),
+        );
+    };
+    let sid = sess.session_id;
+    let _ = sess.tx.send(ServerMessage::AdminCommand {
+        target_entity_id: sess.character_id,
+        action,
+    });
+    info!(%sid, action = label, "admin command dispatched");
+    (
+        StatusCode::OK,
+        Json(AdminCommandResponse {
+            ok: true,
+            target_session_id: Some(sid),
+            action: label.into(),
+            message: "admin command dispatched".into(),
+        }),
+    )
+}
+
+async fn handle_admin_health<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminHealthRequest>,
+) -> (StatusCode, Json<AdminCommandResponse>) {
+    dispatch_admin_to_session(
+        &state,
+        req.session_id,
+        sixm_protocol::AdminAction::SetHealth { health: req.health },
+        "set_health",
+    )
+}
+
+async fn handle_admin_damage<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminDamageRequest>,
+) -> (StatusCode, Json<AdminCommandResponse>) {
+    dispatch_admin_to_session(
+        &state,
+        req.session_id,
+        sixm_protocol::AdminAction::ApplyDamage {
+            health_damage: req.health_damage,
+            armor_damage: req.armor_damage,
+        },
+        "apply_damage",
+    )
+}
+
+async fn handle_admin_invincible<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminInvincibleRequest>,
+) -> (StatusCode, Json<AdminCommandResponse>) {
+    dispatch_admin_to_session(
+        &state,
+        req.session_id,
+        sixm_protocol::AdminAction::SetInvincible {
+            invincible: req.invincible,
+        },
+        "set_invincible",
+    )
+}
+
+async fn handle_admin_clock<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminClockRequest>,
+) -> (StatusCode, Json<AdminCommandResponse>) {
+    dispatch_admin_to_session(
+        &state,
+        req.session_id,
+        sixm_protocol::AdminAction::SetClockTime {
+            hours: req.hours.min(23),
+            minutes: req.minutes.min(59),
+            seconds: req.seconds.min(59),
+        },
+        "set_clock_time",
+    )
+}
+
+async fn handle_admin_wanted<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminWantedRequest>,
+) -> (StatusCode, Json<AdminCommandResponse>) {
+    if let Some(disabled) = req.disabled {
+        return dispatch_admin_to_session(
+            &state,
+            req.session_id,
+            sixm_protocol::AdminAction::SetWantedDisabled { disabled },
+            "set_wanted_disabled",
+        );
+    }
+    if let Some(max_level) = req.max_level {
+        return dispatch_admin_to_session(
+            &state,
+            req.session_id,
+            sixm_protocol::AdminAction::SetMaxWantedLevel { max_level },
+            "set_max_wanted_level",
+        );
+    }
+    let _ = req.clear;
+    dispatch_admin_to_session(
+        &state,
+        req.session_id,
+        sixm_protocol::AdminAction::ClearWantedLevel,
+        "clear_wanted_level",
+    )
+}
+
+async fn handle_admin_weapon<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminWeaponRequest>,
+) -> (StatusCode, Json<AdminCommandResponse>) {
+    dispatch_admin_to_session(
+        &state,
+        req.session_id,
+        sixm_protocol::AdminAction::SetCurrentWeapon {
+            weapon_hash: req.weapon_hash,
+            equip_now: req.equip_now,
+        },
+        "set_current_weapon",
+    )
+}
+
+async fn handle_admin_action<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminActionRequest>,
+) -> (StatusCode, Json<AdminCommandResponse>) {
+    let act = match req.action.trim().to_ascii_lowercase().as_str() {
+        "jump" => sixm_protocol::AdminAction::TaskJump,
+        "clear_tasks" => sixm_protocol::AdminAction::ClearTasks,
+        "freeze" => sixm_protocol::AdminAction::FreezePosition { frozen: true },
+        "unfreeze" => sixm_protocol::AdminAction::FreezePosition { frozen: false },
+        "velocity" => sixm_protocol::AdminAction::SetVelocity {
+            velocity: req.velocity.unwrap_or_default(),
+        },
+        other => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(AdminCommandResponse {
+                    ok: false,
+                    target_session_id: req.session_id,
+                    action: other.into(),
+                    message: "unsupported action (expected jump|clear_tasks|freeze|unfreeze|velocity)".into(),
+                }),
+            );
+        }
+    };
+    dispatch_admin_to_session(&state, req.session_id, act, &req.action)
+}
+
+async fn handle_admin_money<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminMoneyRequest>,
+) -> (StatusCode, Json<AdminCommandResponse>) {
+    let target = {
+        let sessions = state.sessions.read().unwrap();
+        if let Some(cid) = req.character_id {
+            sessions
+                .values()
+                .find(|s| s.character_id == Some(cid))
+                .map(|s| (s.session_id, cid, s.tx.clone()))
+        } else if let Some(ref name) = req.display_name {
+            let q = name.to_ascii_lowercase();
+            sessions
+                .values()
+                .find(|s| {
+                    s.character_id.is_some()
+                        && s.display_name
+                            .as_deref()
+                            .map(|n| n.to_ascii_lowercase().contains(&q))
+                            .unwrap_or(false)
+                })
+                .map(|s| (s.session_id, s.character_id.unwrap(), s.tx.clone()))
+        } else {
+            sessions
+                .values()
+                .find(|s| s.character_id.is_some())
+                .map(|s| (s.session_id, s.character_id.unwrap(), s.tx.clone()))
+        }
+    };
+    let Some((sid, cid, tx)) = target else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(AdminCommandResponse {
+                ok: false,
+                target_session_id: None,
+                action: "adjust_money".into(),
+                message: "no active character found".into(),
+            }),
+        );
+    };
+    if req.cash_delta != 0 {
+        if let Err(e) = state
+            .domain
+            .grant_currency(cid, req.cash_delta, CurrencyKind::Cash, "admin_money")
+        {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(AdminCommandResponse {
+                    ok: false,
+                    target_session_id: Some(sid),
+                    action: "adjust_money".into(),
+                    message: e.to_string(),
+                }),
+            );
+        }
+    }
+    if req.bank_delta != 0 {
+        if let Err(e) = state
+            .domain
+            .grant_currency(cid, req.bank_delta, CurrencyKind::Bank, "admin_money")
+        {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(AdminCommandResponse {
+                    ok: false,
+                    target_session_id: Some(sid),
+                    action: "adjust_money".into(),
+                    message: e.to_string(),
+                }),
+            );
+        }
+    }
+    if let Ok(updated) = state.domain.get_character(cid) {
+        let inv = state
+            .domain
+            .get_inventory(cid)
+            .unwrap_or(rp_domain::Inventory {
+                max_weight_grams: 25_000,
+                items: vec![],
+            });
+        let _ = tx.send(ServerMessage::CharacterUpdated {
+            character: updated.to_dto(),
+            inventory: inv.to_dto(),
+        });
+    }
+    (
+        StatusCode::OK,
+        Json(AdminCommandResponse {
+            ok: true,
+            target_session_id: Some(sid),
+            action: "adjust_money".into(),
+            message: format!(
+                "adjusted cash_delta={} bank_delta={}",
+                req.cash_delta, req.bank_delta
+            ),
+        }),
+    )
+}
+
+async fn handle_admin_catalog() -> Json<Vec<AdminEndpointDoc>> {
+    Json(vec![
+        AdminEndpointDoc {
+            method: "POST",
+            path: "/api/admin/teleport",
+            description: "Teleport player/NPC to (x, y, z, heading) with optional wait_for_idle gating",
+            triggers_callbacks: &["on_fly", "on_idle"],
+        },
+        AdminEndpointDoc {
+            method: "POST",
+            path: "/api/admin/health",
+            description: "Set entity health via ENTITY::SET_ENTITY_HEALTH",
+            triggers_callbacks: &["on_take_hit", "on_take_damage", "on_die", "on_respawn"],
+        },
+        AdminEndpointDoc {
+            method: "POST",
+            path: "/api/admin/damage",
+            description: "Apply health/armor damage via PED::APPLY_DAMAGE_TO_PED",
+            triggers_callbacks: &["on_take_hit", "on_take_damage", "on_die"],
+        },
+        AdminEndpointDoc {
+            method: "POST",
+            path: "/api/admin/invincible",
+            description: "Toggle player & ped invincibility",
+            triggers_callbacks: &[],
+        },
+        AdminEndpointDoc {
+            method: "POST",
+            path: "/api/admin/clock",
+            description: "Set in-game world clock (hours, minutes, seconds) via CLOCK::SET_CLOCK_TIME",
+            triggers_callbacks: &[],
+        },
+        AdminEndpointDoc {
+            method: "POST",
+            path: "/api/admin/wanted",
+            description: "Clear, disable, or cap player wanted level",
+            triggers_callbacks: &["on_wanted_level_change"],
+        },
+        AdminEndpointDoc {
+            method: "POST",
+            path: "/api/admin/weapon",
+            description: "Equip weapon hash via WEAPON::SET_CURRENT_PED_WEAPON",
+            triggers_callbacks: &["on_weapon_change"],
+        },
+        AdminEndpointDoc {
+            method: "POST",
+            path: "/api/admin/action",
+            description: "Execute ped action: jump | clear_tasks | freeze | unfreeze | velocity",
+            triggers_callbacks: &["on_jump", "on_fly", "on_idle"],
+        },
+        AdminEndpointDoc {
+            method: "POST",
+            path: "/api/admin/money",
+            description: "Adjust authoritative RP character cash/bank balance",
+            triggers_callbacks: &[],
+        },
+    ])
+}
+
 async fn handle_world<S: StoragePort + 'static>(
     State(state): State<Arc<RpServerState<S>>>,
 ) -> Json<WorldDataResponse> {
@@ -1100,7 +1538,16 @@ pub fn build_router<S: StoragePort + 'static>(state: Arc<RpServerState<S>>) -> R
         .route("/api/events", get(handle_events::<S>))
         .route("/api/events/catalog", get(handle_events_catalog))
         .route("/api/sessions", get(handle_sessions::<S>))
+        .route("/api/admin/catalog", get(handle_admin_catalog))
         .route("/api/admin/teleport", post(handle_admin_teleport::<S>))
+        .route("/api/admin/health", post(handle_admin_health::<S>))
+        .route("/api/admin/damage", post(handle_admin_damage::<S>))
+        .route("/api/admin/invincible", post(handle_admin_invincible::<S>))
+        .route("/api/admin/clock", post(handle_admin_clock::<S>))
+        .route("/api/admin/wanted", post(handle_admin_wanted::<S>))
+        .route("/api/admin/weapon", post(handle_admin_weapon::<S>))
+        .route("/api/admin/action", post(handle_admin_action::<S>))
+        .route("/api/admin/money", post(handle_admin_money::<S>))
         .route("/ws", get(handle_ws_upgrade::<S>))
         .with_state(state.clone());
 
