@@ -743,6 +743,17 @@ pub enum AdminAction {
         probe_id: Option<String>,
     },
     /// Delete the last admin-spawned vehicle.
+    /// P1 live NPC spawner: spawn any ped/NPC at given coords (with optional weapon) using verified 12-slot CreatePedWithFlags ABI.
+    SpawnPed {
+        model_hash: u32,
+        position: Vec3,
+        #[serde(default)]
+        heading: f32,
+        #[serde(default)]
+        weapon_hash: Option<u32>,
+        #[serde(default)]
+        probe_id: Option<String>,
+    },
     DeleteSpawnedVehicle,
     /// Give/equip a weapon with optional `weaponmod_*` attachment hashes.
     GiveWeaponWithMods {

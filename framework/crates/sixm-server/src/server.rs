@@ -2935,6 +2935,72 @@ async fn handle_admin_spawn_vehicle<S: StoragePort + 'static>(
     )
 }
 
+#[derive(Debug, Deserialize)]
+struct AdminSpawnPedRequest {
+    #[serde(default)]
+    session_id: Option<Uuid>,
+    /// Ped model hash hex (e.g. "0x1580ce30") — defaults to verified GTA VI male NPC `0x1580ce30`.
+    #[serde(default)]
+    model_hash: Option<String>,
+    #[serde(default)]
+    position: Option<Vec3>,
+    #[serde(default)]
+    offset_forward: Option<f32>,
+    #[serde(default)]
+    heading: Option<f32>,
+    #[serde(default)]
+    weapon_hash: Option<String>,
+    #[serde(default)]
+    probe_id: Option<String>,
+}
+
+async fn handle_admin_spawn_ped<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminSpawnPedRequest>,
+) -> (StatusCode, Json<AdminCommandResponse>) {
+    let model_hash = req
+        .model_hash
+        .as_deref()
+        .and_then(parse_hex_u32)
+        .unwrap_or(0x1580_CE30);
+    let weapon_hash = req.weapon_hash.as_deref().and_then(parse_hex_u32);
+    let (pos, hdg) = if let Some(p) = req.position {
+        (p, req.heading.unwrap_or(0.0))
+    } else {
+        let base = {
+            let sessions = state.sessions.read().unwrap();
+            req.session_id
+                .and_then(|sid| sessions.get(&sid))
+                .or_else(|| sessions.values().find(|s| s.telemetry.is_some()))
+                .or_else(|| sessions.values().next())
+                .map(|s| (s.transform.position, s.transform.heading))
+                .unwrap_or((state.config.default_spawn, state.config.default_spawn_heading))
+        };
+        let dist = req.offset_forward.unwrap_or(4.0);
+        let rad = base.1.to_radians();
+        (
+            Vec3 {
+                x: base.0.x - rad.sin() * dist,
+                y: base.0.y + rad.cos() * dist,
+                z: base.0.z,
+            },
+            req.heading.unwrap_or(base.1),
+        )
+    };
+    dispatch_admin_to_session(
+        &state,
+        req.session_id,
+        sixm_protocol::AdminAction::SpawnPed {
+            model_hash,
+            position: pos,
+            heading: hdg,
+            weapon_hash,
+            probe_id: req.probe_id,
+        },
+        "spawn_ped",
+    )
+}
+
 async fn handle_admin_delete_vehicle<S: StoragePort + 'static>(
     State(state): State<Arc<RpServerState<S>>>,
     Json(req): Json<AdminDeleteVehicleRequest>,
@@ -3748,6 +3814,7 @@ pub fn build_router<S: StoragePort + 'static>(state: Arc<RpServerState<S>>) -> R
         .route("/api/admin/action", post(handle_admin_action::<S>))
         .route("/api/admin/money", post(handle_admin_money::<S>))
         .route("/api/admin/spawn-vehicle", post(handle_admin_spawn_vehicle::<S>))
+        .route("/api/admin/spawn-ped", post(handle_admin_spawn_ped::<S>))
         .route("/api/admin/delete-vehicle", post(handle_admin_delete_vehicle::<S>))
         .route("/api/admin/give-weapon", post(handle_admin_give_weapon::<S>))
         .route("/api/admin/equip-apparel", post(handle_admin_equip_apparel::<S>))

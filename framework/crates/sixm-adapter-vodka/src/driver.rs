@@ -142,8 +142,9 @@ pub enum RemotePedSlot {
     },
 }
 
-/// Verified Jason character model hash (`0x072B3FF4`) for clean default freeroam / bot testing.
-pub const DEFAULT_JASON_MODEL_HASH: u32 = 0x072B_3FF4;
+/// Verified GTA VI 1.0.2.1 human NPC ped model hash (`0x1580ce30` = `a_m_x_aa_activewear_casual_mixed_mid_00`
+/// from `peds_and_animals.json`) for clean default freeroam / bot spawning.
+pub const DEFAULT_JASON_MODEL_HASH: u32 = 0x1580_CE30;
 
 /// Story-campaign script name fragments suppressed per CON-4 (leaving ambient NPCs, traffic,
 /// aircraft, wildlife, and police/wanted scripts 100% active!).
@@ -752,6 +753,14 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                     transform,
                 } => {
                     if !st.remote_slots.contains_key(entity_id) {
+                        crate::append_log_line(&format!(
+                            "[remote_ped] REQUEST_MODEL id={} hash=0x{:08x} pos=({:.1},{:.1},{:.1})",
+                            entity_id,
+                            DEFAULT_JASON_MODEL_HASH,
+                            transform.position.x,
+                            transform.position.y,
+                            transform.position.z
+                        ));
                         ctx.reset();
                         ctx.push_u32(DEFAULT_JASON_MODEL_HASH);
                         self.invoker.invoke(NativeId::RequestModel, &mut ctx);
@@ -1410,6 +1419,42 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                         "rejected_mods": Vec::<String>::new(),
                     }),
                 ));
+            }
+            AdminAction::SpawnPed {
+                model_hash,
+                position,
+                heading,
+                weapon_hash,
+                ..
+            } => {
+                let npc_id = Uuid::new_v4();
+                let mh = if *model_hash == 0 {
+                    DEFAULT_JASON_MODEL_HASH
+                } else {
+                    *model_hash
+                };
+                crate::append_log_line(&format!(
+                    "[remote_ped] ADMIN_SPAWN_PED id={} hash=0x{:08x} pos=({:.1},{:.1},{:.1}) wep={:?}",
+                    npc_id, mh, position.x, position.y, position.z, weapon_hash
+                ));
+                ctx.reset();
+                ctx.push_u32(mh);
+                self.invoker.invoke(NativeId::RequestModel, ctx);
+                st.remote_slots.insert(
+                    npc_id,
+                    RemotePedSlot::PendingModelLoad {
+                        model_hash: mh,
+                        display_name: format!("NPC-0x{mh:08x}"),
+                        transform: EntityTransform {
+                            position: *position,
+                            velocity: Vec3::default(),
+                            heading: *heading,
+                            on_foot: true,
+                            vehicle_id: None,
+                            seat_index: None,
+                        },
+                    },
+                );
             }
             AdminAction::DeleteSpawnedVehicle => {
                 if let Some(mut prev) = st.last_spawned_vehicle.take() {
