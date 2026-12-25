@@ -192,6 +192,23 @@ impl<S: StoragePort> RpDomainService<S> {
         Ok(entry)
     }
 
+    pub fn debit_currency(
+        &self,
+        from_id: Uuid,
+        amount: i64,
+        currency: CurrencyKind,
+        reason: &str,
+    ) -> Result<LedgerEntry, DomainError> {
+        self.storage.transfer_currency(
+            Some(from_id),
+            None,
+            amount,
+            currency,
+            reason,
+            Utc::now().timestamp_millis(),
+        )
+    }
+
     pub fn get_inventory(&self, character_id: Uuid) -> Result<Inventory, DomainError> {
         self.storage.get_inventory(character_id)
     }

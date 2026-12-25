@@ -1,10 +1,11 @@
 pub mod security;
 
 pub use security::{
-    canonical_admin_action_payload, canonical_teleport_payload, constant_time_eq,
-    generate_ephemeral_session_key, hex_decode_32, hex_encode, hmac_sha256, sha256,
-    CommandAuthProof, CommandVerifyError, SessionKeyRing, CLOCK_SKEW_TOLERANCE_MS,
-    CMD_KIND_ADMIN_ACTION, CMD_KIND_TELEPORT, DEFAULT_COMMAND_TTL_MS, KEY_ROTATION_GRACE_MS,
+    canonical_admin_action_payload, canonical_respawn_payload, canonical_teleport_payload,
+    constant_time_eq, generate_ephemeral_session_key, hex_decode_32, hex_encode, hmac_sha256,
+    sha256, CommandAuthProof, CommandVerifyError, SessionKeyRing, CLOCK_SKEW_TOLERANCE_MS,
+    CMD_KIND_ADMIN_ACTION, CMD_KIND_RESPAWN, CMD_KIND_TELEPORT, DEFAULT_COMMAND_TTL_MS,
+    KEY_ROTATION_GRACE_MS,
 };
 
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,42 @@ pub const PROTOCOL_VERSION: u16 = 1;
 
 /// Maximum accepted frame payload size (1 MiB) to guard against malformed/DoS frames.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
+
+/// Maximum accepted single Proximity VoIP audio frame size (2 KiB, P1.6).
+pub const MAX_VOICE_FRAME_BYTES: usize = 2048;
+
+/// Proximity VoIP transmission mode (P1.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum VoiceMode {
+    Whisper,
+    #[default]
+    Normal,
+    Shout,
+    Radio {
+        channel: u32,
+    },
+}
+
+impl VoiceMode {
+    pub fn max_range_meters(self) -> Option<f32> {
+        match self {
+            VoiceMode::Whisper => Some(4.0),
+            VoiceMode::Normal => Some(15.0),
+            VoiceMode::Shout => Some(35.0),
+            VoiceMode::Radio { .. } => None,
+        }
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            VoiceMode::Whisper => "Whisper".into(),
+            VoiceMode::Normal => "Normal".into(),
+            VoiceMode::Shout => "Shout".into(),
+            VoiceMode::Radio { channel } => format!("Radio #{channel}"),
+        }
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum ProtocolError {
@@ -217,6 +254,15 @@ pub struct ChatMessage {
     pub timestamp_ms: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PlayerAppearanceState {
+    pub model_hash: u32,
+    #[serde(default)]
+    pub apparel_hashes: Vec<u32>,
+    #[serde(default)]
+    pub version: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RemoteEntityState {
     pub entity_id: Uuid,
@@ -232,6 +278,8 @@ pub struct RemoteEntityState {
     pub model_hash: u32,
     #[serde(default)]
     pub aim_target: Option<Vec3>,
+    #[serde(default)]
+    pub appearance: Option<PlayerAppearanceState>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -596,6 +644,18 @@ pub enum ClientMessage {
     },
     UpdateTelemetry(PlayerTelemetrySnapshot),
     UpdateVehicle(RemoteVehicleState),
+    /// P1.2: Client requests synced character model + apparel hashes (validated against server catalog).
+    UpdateAppearance(PlayerAppearanceState),
+    /// P1.1: Client reports a PvP combat hit; server validates range, alive state & damage authoritatively.
+    ReportCombatHit {
+        target_entity_id: Uuid,
+        weapon_hash: u32,
+        damage: u16,
+        #[serde(default)]
+        headshot: bool,
+        #[serde(default)]
+        hit_pos: Vec3,
+    },
     SendChat {
         text: String,
     },
@@ -605,6 +665,17 @@ pub enum ClientMessage {
         payload: serde_json::Value,
     },
     GameEvent(GameEvent),
+    /// P1.6: Tune client's active VoIP radio channel (None = leave radio).
+    SetVoiceChannel {
+        radio_channel: Option<u32>,
+    },
+    /// P1.6: Proximity / Radio VoIP frame from speaker (<= 2 KiB).
+    VoiceFrame {
+        seq: u32,
+        mode: VoiceMode,
+        codec: String,
+        payload: Vec<u8>,
+    },
     Ping {
         nonce: u64,
     },
@@ -735,6 +806,17 @@ fn default_true() -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KillFeedEntry {
+    pub killer_entity_id: Uuid,
+    pub killer_name: String,
+    pub victim_entity_id: Uuid,
+    pub victim_name: String,
+    pub weapon_hash: u32,
+    pub headshot: bool,
+    pub timestamp_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMessage {
     Welcome {
@@ -777,6 +859,26 @@ pub enum ServerMessage {
         inventory: InventoryDto,
     },
     WorldSnapshot(WorldSnapshot),
+    /// P1.1: Authoritative PvP hit result sent to attacker & victim.
+    CombatHitApplied {
+        attacker_id: Uuid,
+        victim_id: Uuid,
+        weapon_hash: u32,
+        damage: u16,
+        new_health: u16,
+        new_armor: u16,
+        fatal: bool,
+    },
+    /// P1.1: Broadcast killfeed entry on fatal PvP elimination.
+    KillFeed(KillFeedEntry),
+    /// P1.1: CON-8 signed authoritative hospital respawn command.
+    RespawnCommand {
+        position: Vec3,
+        heading: f32,
+        health: u16,
+        #[serde(default)]
+        auth: Option<CommandAuthProof>,
+    },
     ChatBroadcast(ChatMessage),
     ResourceEvent {
         resource: String,
@@ -802,6 +904,17 @@ pub enum ServerMessage {
         #[serde(default)]
         auth: Option<CommandAuthProof>,
     },
+    /// P1.6: Spatially attenuated Proximity / Radio VoIP frame delivered to audible listeners.
+    VoiceFrame {
+        speaker_id: Uuid,
+        speaker_name: String,
+        mode: VoiceMode,
+        gain: f32,
+        pan: f32,
+        seq: u32,
+        codec: String,
+        payload: Vec<u8>,
+    },
     Error {
         code: String,
         message: String,
@@ -810,6 +923,14 @@ pub enum ServerMessage {
         nonce: u64,
         server_time_ms: i64,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScoreboardPlayerDto {
+    pub entity_id: Uuid,
+    pub display_name: String,
+    pub job_id: String,
+    pub ping_ms: u32,
 }
 
 /// Local IPC envelope between Rust `sixm-client-core` and the FiveM-style HTML/CSS/TS NUI overlay.
@@ -842,6 +963,23 @@ pub enum NuiEnvelope {
     /// Rust -> NUI: game lifecycle / combat / custom callback event (CON-6)
     GameEvent {
         event: GameEvent,
+    },
+    /// Rust -> NUI: PvP killfeed entry (P1.1)
+    KillFeed(KillFeedEntry),
+    /// Rust -> NUI: live player scoreboard snapshot (P1.5)
+    Scoreboard {
+        players: Vec<ScoreboardPlayerDto>,
+    },
+    /// Rust -> NUI: mount sandboxed third-party resource UI iframe (P1.5)
+    MountResourceFrame {
+        resource: String,
+        url: String,
+    },
+    /// Rust -> NUI: proximity VoIP talking/mode indicator (P1.6)
+    VoiceState {
+        talking: bool,
+        mode: String,
+        active_speakers: Vec<String>,
     },
     /// NUI -> Rust: player submitted chat/command from overlay
     SubmitChat {

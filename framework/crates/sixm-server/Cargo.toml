@@ -16,6 +16,7 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 chrono.workspace = true
 reqwest.workspace = true
+mlua = { version = "0.10", features = ["lua54", "vendored", "serialize"] }
 
 [dev-dependencies]
 tokio-tungstenite.workspace = true

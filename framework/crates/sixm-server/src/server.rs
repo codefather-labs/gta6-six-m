@@ -7,6 +7,8 @@ use crate::catalog::{parse_hex_u32, CatalogRegistry, OwnedVehicleRecord, PhoneCo
 use crate::config::ServerConfig;
 use crate::debug_router::{debug_routes, DebugGate};
 use crate::events::{EventBus, EventContext, EventsSnapshotResponse};
+use crate::scripting::{ResourceManager, ScriptAction};
+use crate::voice::{compute_spatial_voice, VoiceRateLimiter};
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
@@ -22,13 +24,15 @@ use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use rp_domain::{
     parse_chat_input, AuthCredentialRow, CurrencyKind, ParsedChatInput, PersistedBanRow,
-    RpDomainService, SqliteStorage, StoragePort,
+    PersistedOwnedAssetRow, PersistedOwnedVehicleRow, PersistedPhoneContactRow,
+    PersistedPhoneSmsRow, RpDomainService, SqliteStorage, StoragePort,
 };
 use sixm_protocol::{
-    canonical_admin_action_payload, canonical_teleport_payload, decode_frame, encode_frame,
-    hex_encode, hmac_sha256, negotiate_version, sha256, ChatChannel, ChatMessage, ClientMessage,
-    DisconnectEventData, EntityTransform, FrameCodec, GameEvent, GameEventKind, RemoteEntityState,
-    ServerMessage, SessionKeyRing, WorldSnapshot, CMD_KIND_ADMIN_ACTION, CMD_KIND_TELEPORT,
+    canonical_admin_action_payload, canonical_respawn_payload, canonical_teleport_payload,
+    decode_frame, encode_frame, hex_encode, hmac_sha256, negotiate_version, sha256, ChatChannel,
+    ChatMessage, ClientMessage, DisconnectEventData, EntityTransform, FrameCodec, GameEvent,
+    GameEventKind, KillFeedEntry, RemoteEntityState, ServerMessage, SessionKeyRing, Vec3,
+    WorldSnapshot, CMD_KIND_ADMIN_ACTION, CMD_KIND_RESPAWN, CMD_KIND_TELEPORT,
     DEFAULT_COMMAND_TTL_MS, MAX_FRAME_BYTES, PROTOCOL_VERSION,
 };
 use serde::{Deserialize, Serialize};
@@ -49,6 +53,17 @@ pub const SESSION_OUTBOUND_CAPACITY: usize = 256;
 
 /// Per-session WebSocket ingress rate limit (messages per second).
 pub const MAX_WS_MSGS_PER_SEC: u32 = 120;
+
+/// P1.1: Default Vice Beach Medical Center hospital respawn point.
+pub const DEFAULT_HOSPITAL_SPAWN: Vec3 = Vec3 {
+    x: -2315.0,
+    y: -5510.0,
+    z: 3.1,
+};
+
+/// P1.1: Maximum authoritative PvP weapon hit distance (meters) & single-hit damage clamp.
+pub const MAX_PVP_HIT_RANGE_M: f32 = 250.0;
+pub const MAX_SINGLE_HIT_DAMAGE: u16 = 150;
 
 #[derive(Debug, Clone)]
 pub struct BoundedSessionTx(pub mpsc::Sender<ServerMessage>);
@@ -73,6 +88,8 @@ pub struct ConnectedSession {
     pub weapon_hash: u32,
     pub model_hash: u32,
     pub aim_target: Option<sixm_protocol::Vec3>,
+    pub appearance: Option<sixm_protocol::PlayerAppearanceState>,
+    pub radio_channel: Option<u32>,
     pub auto_spawn_teleported: bool,
     pub telemetry: Option<sixm_protocol::PlayerTelemetrySnapshot>,
     pub key_ring: SessionKeyRing,
@@ -85,6 +102,8 @@ pub struct RpServerState<S: StoragePort = SqliteStorage> {
     pub domain: Arc<RpDomainService<S>>,
     pub events: Arc<EventBus>,
     pub catalog: Arc<CatalogRegistry>,
+    pub resources: Arc<ResourceManager>,
+    pub resource_event_tx: tokio::sync::broadcast::Sender<GameEvent>,
     pub bans: Arc<BanRegistry>,
     pub anticheat_audit: Arc<ViolationAuditLog>,
     pub anticheat_config: AntiCheatConfig,
@@ -92,6 +111,7 @@ pub struct RpServerState<S: StoragePort = SqliteStorage> {
     anticheat_rx: Mutex<Option<mpsc::UnboundedReceiver<AntiCheatSignal>>>,
     pub sessions: RwLock<HashMap<Uuid, ConnectedSession>>,
     pub vehicles: RwLock<HashMap<u64, sixm_protocol::RemoteVehicleState>>,
+    pub voice_limiter: VoiceRateLimiter,
     pub world_env: RwLock<sixm_protocol::WorldEnvironmentState>,
     world_clock_frac_secs: Mutex<f64>,
     pub tick_counter: AtomicU64,
@@ -139,14 +159,77 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                 .collect();
             bans.load_initial(loaded);
         }
+        let catalog = Arc::new(CatalogRegistry::load_default());
+        // P1.4: Hydrate persisted ownership & phone state from WAL SQLite on startup
+        if let Ok(assets) = domain.storage().load_all_owned_assets() {
+            for a in assets {
+                catalog.hydrate_owned_asset(
+                    &a.player_key,
+                    crate::catalog::OwnedAssetRecord {
+                        id: a.asset_id,
+                        name: a.name,
+                        kind: a.kind,
+                        assigned_at_ms: a.assigned_at_ms,
+                    },
+                );
+            }
+        }
+        if let Ok(vehs) = domain.storage().load_all_owned_vehicles() {
+            for v in vehs {
+                let mod_hashes: Vec<String> =
+                    serde_json::from_str(&v.mod_hashes_json).unwrap_or_default();
+                catalog.assign_vehicle(
+                    &v.player_key,
+                    OwnedVehicleRecord {
+                        model: v.model,
+                        model_hash: v.model_hash,
+                        mod_hashes,
+                        primary_colour: v.primary_colour,
+                        secondary_colour: v.secondary_colour,
+                        livery: v.livery,
+                        assigned_at_ms: v.assigned_at_ms,
+                    },
+                );
+            }
+        }
+        if let Ok(contacts) = domain.storage().load_all_phone_contacts() {
+            for c in contacts {
+                catalog.add_phone_contact(
+                    &c.player_key,
+                    PhoneContact {
+                        id: c.id,
+                        name: c.name,
+                        number: c.number,
+                        avatar: c.avatar,
+                    },
+                );
+            }
+        }
+        if let Ok(msgs) = domain.storage().load_all_phone_sms() {
+            for m in msgs {
+                catalog.push_phone_sms(
+                    &m.player_key,
+                    PhoneSms {
+                        id: m.id,
+                        from: m.sender,
+                        to: m.recipient,
+                        text: m.body,
+                        timestamp_ms: m.timestamp_ms,
+                    },
+                );
+            }
+        }
         let mut initial_env = sixm_protocol::WorldEnvironmentState::default();
         initial_env.weather = config.default_weather.clone();
         initial_env.time_scale = config.time_scale;
+        let (resource_event_tx, _) = tokio::sync::broadcast::channel(256);
         Arc::new(Self {
             config,
             domain,
             events: Arc::new(EventBus::new()),
-            catalog: Arc::new(CatalogRegistry::load_default()),
+            catalog,
+            resources: Arc::new(ResourceManager::load_default()),
+            resource_event_tx,
             bans,
             anticheat_audit: Arc::new(ViolationAuditLog::new()),
             anticheat_config: AntiCheatConfig::default(),
@@ -154,6 +237,7 @@ impl<S: StoragePort + 'static> RpServerState<S> {
             anticheat_rx: Mutex::new(Some(ac_rx)),
             sessions: RwLock::new(HashMap::new()),
             vehicles: RwLock::new(HashMap::new()),
+            voice_limiter: VoiceRateLimiter::new(),
             world_env: RwLock::new(initial_env),
             world_clock_frac_secs: Mutex::new(0.0),
             tick_counter: AtomicU64::new(0),
@@ -394,6 +478,7 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                         weapon_hash: other.weapon_hash,
                         model_hash: other.model_hash,
                         aim_target: other.aim_target,
+                        appearance: other.appearance.clone(),
                     });
                 }
             }
@@ -705,10 +790,17 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                             c.armor,
                             false,
                         );
+                        let saved_appearance = self
+                            .domain
+                            .storage()
+                            .load_character_appearance(c.id)
+                            .ok()
+                            .flatten();
                         if let Some(s) = self.sessions.write().unwrap().get_mut(&session_id) {
                             s.character_id = Some(c.id);
                             s.display_name = Some(c.full_name());
                             s.transform = c.transform;
+                            s.appearance = saved_appearance;
                             s.health = c.health;
                             s.armor = c.armor;
                         }
@@ -807,6 +899,37 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                         .update_spatial_position(cid, transform, health, armor, false);
                 }
             }
+            ClientMessage::UpdateAppearance(mut app) => {
+                if let Err(reason) = self.catalog.validate_apparel_hashes(&app.apparel_hashes) {
+                    let _ = tx.send(ServerMessage::Error {
+                        code: "INVALID_APPAREL".into(),
+                        message: reason,
+                    });
+                    return;
+                }
+                let cid = {
+                    let mut sessions = self.sessions.write().unwrap();
+                    let Some(s) = sessions.get_mut(&session_id) else {
+                        return;
+                    };
+                    let Some(cid) = s.character_id else {
+                        return;
+                    };
+                    let next_ver = s
+                        .appearance
+                        .as_ref()
+                        .map(|a| a.version.saturating_add(1))
+                        .unwrap_or(1)
+                        .max(app.version.max(1));
+                    app.version = next_ver;
+                    if app.model_hash != 0 {
+                        s.model_hash = app.model_hash;
+                    }
+                    s.appearance = Some(app.clone());
+                    cid
+                };
+                let _ = self.domain.storage().save_character_appearance(cid, &app);
+            }
             ClientMessage::UpdateVehicle(mut veh) => {
                 let finite = veh.position.x.is_finite()
                     && veh.position.y.is_finite()
@@ -834,6 +957,205 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                         veh.occupants.push((-1, cid));
                     }
                     self.vehicles.write().unwrap().insert(veh.net_id, veh);
+                }
+            }
+            ClientMessage::ReportCombatHit {
+                target_entity_id,
+                weapon_hash,
+                damage,
+                headshot,
+                hit_pos,
+            } => {
+                let finite = hit_pos.x.is_finite()
+                    && hit_pos.y.is_finite()
+                    && hit_pos.z.is_finite();
+                if !finite || damage == 0 {
+                    let _ = tx.send(ServerMessage::Error {
+                        code: "INVALID_COMBAT_HIT".into(),
+                        message: "malformed or zero-damage combat hit rejected".into(),
+                    });
+                    return;
+                }
+
+                let now_ms = Utc::now().timestamp_millis();
+                let clamped_dmg = damage.min(MAX_SINGLE_HIT_DAMAGE);
+                let mut sessions = self.sessions.write().unwrap();
+
+                let Some(attacker) = sessions.get(&session_id) else {
+                    return;
+                };
+                let (Some(attacker_cid), attacker_name, attacker_pos, attacker_hp) = (
+                    attacker.character_id,
+                    attacker
+                        .display_name
+                        .clone()
+                        .unwrap_or_else(|| "Unknown".into()),
+                    attacker.transform.position,
+                    attacker.health,
+                ) else {
+                    return;
+                };
+
+                // Reject dead attackers or self-hits
+                if attacker_hp == 0 || target_entity_id == attacker_cid {
+                    let _ = tx.send(ServerMessage::Error {
+                        code: "COMBAT_HIT_REJECTED".into(),
+                        message: "attacker is dead or targeted self".into(),
+                    });
+                    return;
+                }
+
+                let Some(victim_sid) = sessions
+                    .iter()
+                    .find(|(_, s)| s.character_id == Some(target_entity_id))
+                    .map(|(sid, _)| *sid)
+                else {
+                    let _ = tx.send(ServerMessage::Error {
+                        code: "TARGET_NOT_FOUND".into(),
+                        message: "target entity is not online".into(),
+                    });
+                    return;
+                };
+
+                let (victim_pos, victim_hp, victim_armor, victim_name, victim_tx) = {
+                    let v = sessions.get(&victim_sid).unwrap();
+                    (
+                        v.transform.position,
+                        v.health,
+                        v.armor,
+                        v.display_name.clone().unwrap_or_else(|| "Unknown".into()),
+                        v.tx.clone(),
+                    )
+                };
+
+                if victim_hp == 0 {
+                    return;
+                }
+
+                // Authoritative 3D range check
+                let dx = attacker_pos.x - victim_pos.x;
+                let dy = attacker_pos.y - victim_pos.y;
+                let dz = attacker_pos.z - victim_pos.z;
+                let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+                if dist > MAX_PVP_HIT_RANGE_M {
+                    let _ = tx.send(ServerMessage::Error {
+                        code: "COMBAT_OUT_OF_RANGE".into(),
+                        message: format!("hit distance {dist:.1}m exceeds max {MAX_PVP_HIT_RANGE_M}m"),
+                    });
+                    return;
+                }
+
+                // Armor absorbs damage first, then health
+                let armor_absorbed = victim_armor.min(clamped_dmg);
+                let new_armor = victim_armor.saturating_sub(armor_absorbed);
+                let hp_dmg = clamped_dmg.saturating_sub(armor_absorbed);
+                let new_health = victim_hp.saturating_sub(hp_dmg);
+                let fatal = new_health == 0;
+
+                // Update victim state & sign respawn command if fatal
+                let mut respawn_msg: Option<ServerMessage> = None;
+                let mut kill_entry: Option<KillFeedEntry> = None;
+                let all_txs: Vec<BoundedSessionTx> =
+                    sessions.values().map(|s| s.tx.clone()).collect();
+
+                if let Some(v) = sessions.get_mut(&victim_sid) {
+                    if fatal {
+                        // Authoritative hospital respawn with CON-8 signature
+                        let respawn_pos = DEFAULT_HOSPITAL_SPAWN;
+                        let respawn_heading = 90.0_f32;
+                        let respawn_hp = 100u16;
+                        let payload =
+                            canonical_respawn_payload(respawn_pos, respawn_heading, respawn_hp);
+                        let proof = v.key_ring.sign_payload(
+                            CMD_KIND_RESPAWN,
+                            Some(target_entity_id),
+                            &payload,
+                            now_ms,
+                            DEFAULT_COMMAND_TTL_MS,
+                        );
+                        v.health = respawn_hp;
+                        v.armor = 0;
+                        v.transform.position = respawn_pos;
+                        v.transform.heading = respawn_heading;
+                        respawn_msg = Some(ServerMessage::RespawnCommand {
+                            position: respawn_pos,
+                            heading: respawn_heading,
+                            health: respawn_hp,
+                            auth: Some(proof),
+                        });
+                        kill_entry = Some(KillFeedEntry {
+                            killer_entity_id: attacker_cid,
+                            killer_name: attacker_name,
+                            victim_entity_id: target_entity_id,
+                            victim_name,
+                            weapon_hash,
+                            headshot,
+                            timestamp_ms: now_ms,
+                        });
+                    } else {
+                        v.health = new_health;
+                        v.armor = new_armor;
+                    }
+                }
+                drop(sessions);
+
+                // Inform AntiCheatWorker of authoritative damage & hospital respawn grants
+                self.emit_anticheat(AntiCheatSignal::AuthorizedGrant {
+                    session_id: victim_sid,
+                    grant: AuthorizedGrant::ApplyDamage {
+                        health_damage: hp_dmg,
+                        armor_damage: armor_absorbed,
+                        deadline_ms: now_ms + 5_000,
+                    },
+                    issued_at_ms: now_ms,
+                });
+
+                let hit_msg = ServerMessage::CombatHitApplied {
+                    attacker_id: attacker_cid,
+                    victim_id: target_entity_id,
+                    weapon_hash,
+                    damage: clamped_dmg,
+                    new_health,
+                    new_armor,
+                    fatal,
+                };
+                let _ = tx.send(hit_msg.clone());
+                let _ = victim_tx.send(hit_msg);
+
+                if let Some(kf) = kill_entry {
+                    for stx in &all_txs {
+                        let _ = stx.send(ServerMessage::KillFeed(kf.clone()));
+                    }
+                    let ctx = self.event_context_for(session_id);
+                    let ev = GameEvent::custom(
+                        "pvp_kill",
+                        now_ms,
+                        serde_json::to_value(&kf).unwrap_or_default(),
+                    );
+                    let stamped = self.events.dispatch(&ctx, ev);
+                    self.broadcast_game_event(stamped);
+                }
+
+                if let Some(rm) = respawn_msg {
+                    self.emit_anticheat(AntiCheatSignal::AuthorizedGrant {
+                        session_id: victim_sid,
+                        grant: AuthorizedGrant::Teleport {
+                            target: DEFAULT_HOSPITAL_SPAWN,
+                            tolerance_m: 15.0,
+                            grace_ms: 10_000,
+                        },
+                        issued_at_ms: now_ms,
+                    });
+                    self.emit_anticheat(AntiCheatSignal::AuthorizedGrant {
+                        session_id: victim_sid,
+                        grant: AuthorizedGrant::SetHealth {
+                            health: 100,
+                            armor: Some(0),
+                            grace_ms: 10_000,
+                        },
+                        issued_at_ms: now_ms,
+                    });
+                    let _ = victim_tx.send(rm);
                 }
             }
             ClientMessage::UpdateTelemetry(snap) => {
@@ -1163,6 +1485,68 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                     }
                 }
             }
+            ClientMessage::SetVoiceChannel { radio_channel } => {
+                if let Some(s) = self.sessions.write().unwrap().get_mut(&session_id) {
+                    s.radio_channel = radio_channel;
+                }
+            }
+            ClientMessage::VoiceFrame {
+                seq,
+                mode,
+                codec,
+                payload,
+            } => {
+                if !self.voice_limiter.allow_frame(session_id, payload.len()) {
+                    let _ = tx.send(ServerMessage::Error {
+                        code: "VOICE_FRAME_REJECTED".into(),
+                        message: "voice frame empty, oversized (>2048B), or rate-limited (>60fps)"
+                            .into(),
+                    });
+                    return;
+                }
+                let sessions = self.sessions.read().unwrap();
+                let Some(speaker) = sessions.get(&session_id) else {
+                    return;
+                };
+                let (Some(speaker_cid), speaker_name, speaker_pos) = (
+                    speaker.character_id,
+                    speaker
+                        .display_name
+                        .clone()
+                        .unwrap_or_else(|| "Unknown".into()),
+                    speaker.transform.position,
+                ) else {
+                    return;
+                };
+
+                for (other_sid, listener) in sessions.iter() {
+                    if *other_sid == session_id || listener.character_id.is_none() {
+                        continue;
+                    }
+                    if let sixm_protocol::VoiceMode::Radio { channel } = mode {
+                        if listener.radio_channel != Some(channel) {
+                            continue;
+                        }
+                    }
+                    if let Some((gain, pan)) = compute_spatial_voice(
+                        listener.transform.position,
+                        listener.transform.heading,
+                        speaker_pos,
+                        mode,
+                    ) {
+                        let _ = listener.tx.send(ServerMessage::VoiceFrame {
+                            speaker_id: speaker_cid,
+                            speaker_name: speaker_name.clone(),
+                            mode,
+                            gain,
+                            pan,
+                            seq,
+                            codec: codec.clone(),
+                            payload: payload.clone(),
+                        });
+                    }
+                }
+            }
             ClientMessage::Ping { nonce } => {
                 let _ = tx.send(ServerMessage::Pong {
                     nonce,
@@ -1189,7 +1573,58 @@ impl<S: StoragePort + 'static> RpServerState<S> {
         }
     }
 
+    pub fn execute_script_actions(&self, actions: Vec<ScriptAction>) {
+        for act in actions {
+            match act {
+                ScriptAction::SendSystemChat { text } => {
+                    let msg = ChatMessage {
+                        channel: ChatChannel::System,
+                        sender_character_id: None,
+                        sender_name: "SIXM".into(),
+                        text,
+                        timestamp_ms: Utc::now().timestamp_millis(),
+                    };
+                    let sessions = self.sessions.read().unwrap();
+                    for s in sessions.values() {
+                        let _ = s.tx.send(ServerMessage::ChatBroadcast(msg.clone()));
+                    }
+                }
+                ScriptAction::SetWeather { weather } => {
+                    self.set_world_weather(weather);
+                }
+                ScriptAction::SetClock {
+                    hours,
+                    minutes,
+                    seconds,
+                } => {
+                    self.set_world_clock(hours, minutes, seconds);
+                }
+                ScriptAction::EmitCustomEvent {
+                    resource,
+                    event,
+                    payload,
+                } => {
+                    let sessions = self.sessions.read().unwrap();
+                    for s in sessions.values() {
+                        let _ = s.tx.send(ServerMessage::ResourceEvent {
+                            resource: resource.clone(),
+                            event: event.clone(),
+                            payload: payload.clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
     pub fn broadcast_game_event(&self, event: GameEvent) {
+        let _ = self.resource_event_tx.send(event.clone());
+        let lua_actions = self
+            .resources
+            .dispatch_event(event.event_name(), &event.payload);
+        if !lua_actions.is_empty() {
+            self.execute_script_actions(lua_actions);
+        }
         let sessions = self.sessions.read().unwrap();
         for s in sessions.values() {
             let _ = s.tx.send(ServerMessage::GameEvent(event.clone()));
@@ -1199,6 +1634,90 @@ impl<S: StoragePort + 'static> RpServerState<S> {
 
 async fn handle_health() -> &'static str {
     "ok"
+}
+
+/// P1.5: Prometheus text exposition endpoint (`/metrics`) for commercial server ops.
+async fn handle_prometheus_metrics<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+) -> Response {
+    let sessions_guard = state.sessions.read().unwrap();
+    let connected_sessions = sessions_guard.len();
+    let active_characters = sessions_guard
+        .values()
+        .filter(|s| s.character_id.is_some())
+        .count();
+    drop(sessions_guard);
+
+    let ticks = state.tick_counter.load(Ordering::Relaxed);
+    let vehicles = state.vehicles.read().unwrap().len();
+    let violations = state.anticheat_audit.recent(1000).len();
+    let bans = state.bans.list().len();
+    let resources_running = state.resources.running_count();
+
+    let body = format!(
+        "# HELP sixm_connected_sessions Current connected WebSocket sessions\n\
+         # TYPE sixm_connected_sessions gauge\n\
+         sixm_connected_sessions {connected_sessions}\n\
+         # HELP sixm_active_characters Current active spawned characters\n\
+         # TYPE sixm_active_characters gauge\n\
+         sixm_active_characters {active_characters}\n\
+         # HELP sixm_server_ticks_total Total authoritative server simulation ticks\n\
+         # TYPE sixm_server_ticks_total counter\n\
+         sixm_server_ticks_total {ticks}\n\
+         # HELP sixm_vehicles_active Active networked vehicles in VehicleRegistry\n\
+         # TYPE sixm_vehicles_active gauge\n\
+         sixm_vehicles_active {vehicles}\n\
+         # HELP sixm_anticheat_violations_total Recorded anti-cheat violations\n\
+         # TYPE sixm_anticheat_violations_total counter\n\
+         sixm_anticheat_violations_total {violations}\n\
+         # HELP sixm_bans_total Active bans in BanRegistry\n\
+         # TYPE sixm_bans_total gauge\n\
+         sixm_bans_total {bans}\n\
+         # HELP sixm_resources_running Running Lua/WASM server resources\n\
+         # TYPE sixm_resources_running gauge\n\
+         sixm_resources_running {resources_running}\n"
+    );
+
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        body,
+    )
+        .into_response()
+}
+
+/// P1.5: Path-safe static NUI resource asset host (`/nui-resources/{resource}/{*path}`).
+async fn handle_nui_resource_asset<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    AxumPath((resource, rel_path)): AxumPath<(String, String)>,
+) -> Response {
+    if resource.contains("..")
+        || rel_path.contains("..")
+        || rel_path.contains('\\')
+        || resource.contains('\\')
+    {
+        return (StatusCode::FORBIDDEN, "path traversal rejected").into_response();
+    }
+    let Some(file_path) = state.resources.resolve_nui_asset(&resource, &rel_path) else {
+        return (StatusCode::NOT_FOUND, "resource NUI asset not found").into_response();
+    };
+    match std::fs::read(&file_path) {
+        Ok(bytes) => {
+            let mime = match file_path.extension().and_then(|e| e.to_str()).unwrap_or("") {
+                "html" => "text/html; charset=utf-8",
+                "js" | "mjs" => "application/javascript; charset=utf-8",
+                "css" => "text/css; charset=utf-8",
+                "json" => "application/json",
+                "svg" => "image/svg+xml",
+                "png" => "image/png",
+                _ => "application/octet-stream",
+            };
+            ([(axum::http::header::CONTENT_TYPE, mime)], bytes).into_response()
+        }
+        Err(_) => (StatusCode::NOT_FOUND, "failed to read asset").into_response(),
+    }
 }
 
 async fn handle_status<S: StoragePort + 'static>(
@@ -1850,10 +2369,16 @@ async fn handle_admin_money<S: StoragePort + 'static>(
         );
     };
     if req.cash_delta != 0 {
-        if let Err(e) = state
-            .domain
-            .grant_currency(cid, req.cash_delta, CurrencyKind::Cash, "admin_money")
-        {
+        let res = if req.cash_delta > 0 {
+            state
+                .domain
+                .grant_currency(cid, req.cash_delta, CurrencyKind::Cash, "admin_money")
+        } else {
+            state
+                .domain
+                .debit_currency(cid, -req.cash_delta, CurrencyKind::Cash, "admin_money")
+        };
+        if let Err(e) = res {
             return (
                 StatusCode::BAD_REQUEST,
                 Json(AdminCommandResponse {
@@ -1866,10 +2391,16 @@ async fn handle_admin_money<S: StoragePort + 'static>(
         }
     }
     if req.bank_delta != 0 {
-        if let Err(e) = state
-            .domain
-            .grant_currency(cid, req.bank_delta, CurrencyKind::Bank, "admin_money")
-        {
+        let res = if req.bank_delta > 0 {
+            state
+                .domain
+                .grant_currency(cid, req.bank_delta, CurrencyKind::Bank, "admin_money")
+        } else {
+            state
+                .domain
+                .debit_currency(cid, -req.bank_delta, CurrencyKind::Bank, "admin_money")
+        };
+        if let Err(e) = res {
             return (
                 StatusCode::BAD_REQUEST,
                 Json(AdminCommandResponse {
@@ -1882,6 +2413,16 @@ async fn handle_admin_money<S: StoragePort + 'static>(
         }
     }
     if let Ok(updated) = state.domain.get_character(cid) {
+        // P1.4 / CON-8: Notify AntiCheatWorker of authorized cash/bank balance change
+        state.emit_anticheat(AntiCheatSignal::AuthorizedGrant {
+            session_id: sid,
+            grant: AuthorizedGrant::CashBalanceSet {
+                new_cash: updated.cash,
+                new_bank: updated.bank,
+                sync_grace_ms: 10_000,
+            },
+            issued_at_ms: Utc::now().timestamp_millis(),
+        });
         let inv = state
             .domain
             .get_inventory(cid)
@@ -2476,10 +3017,19 @@ async fn handle_admin_assign_business<S: StoragePort + 'static>(
         .catalog
         .assign_business(&req.player, &req.id, Utc::now().timestamp_millis())
     {
-        Ok(rec) => (
-            StatusCode::OK,
-            Json(serde_json::json!({ "ok": true, "player": req.player, "business": rec })),
-        ),
+        Ok(rec) => {
+            let _ = state.domain.storage().save_owned_asset(&PersistedOwnedAssetRow {
+                player_key: req.player.clone(),
+                asset_id: rec.id.clone(),
+                name: rec.name.clone(),
+                kind: rec.kind.clone(),
+                assigned_at_ms: rec.assigned_at_ms,
+            });
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "ok": true, "player": req.player, "business": rec })),
+            )
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "ok": false, "error": e })),
@@ -2495,10 +3045,19 @@ async fn handle_admin_assign_property<S: StoragePort + 'static>(
         .catalog
         .assign_property(&req.player, &req.id, Utc::now().timestamp_millis())
     {
-        Ok(rec) => (
-            StatusCode::OK,
-            Json(serde_json::json!({ "ok": true, "player": req.player, "property": rec })),
-        ),
+        Ok(rec) => {
+            let _ = state.domain.storage().save_owned_asset(&PersistedOwnedAssetRow {
+                player_key: req.player.clone(),
+                asset_id: rec.id.clone(),
+                name: rec.name.clone(),
+                kind: rec.kind.clone(),
+                assigned_at_ms: rec.assigned_at_ms,
+            });
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "ok": true, "player": req.player, "property": rec })),
+            )
+        }
         Err(e) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "ok": false, "error": e })),
@@ -2540,6 +3099,19 @@ async fn handle_admin_assign_vehicle<S: StoragePort + 'static>(
             assigned_at_ms: Utc::now().timestamp_millis(),
         },
     );
+    let _ = state
+        .domain
+        .storage()
+        .save_owned_vehicle(&PersistedOwnedVehicleRow {
+            player_key: req.player.clone(),
+            model: rec.model.clone(),
+            model_hash: rec.model_hash.clone(),
+            mod_hashes_json: serde_json::to_string(&rec.mod_hashes).unwrap_or_else(|_| "[]".into()),
+            primary_colour: rec.primary_colour,
+            secondary_colour: rec.secondary_colour,
+            livery: rec.livery,
+            assigned_at_ms: rec.assigned_at_ms,
+        });
     (
         StatusCode::OK,
         Json(serde_json::json!({ "ok": true, "player": req.player, "vehicle": rec })),
@@ -2729,6 +3301,16 @@ async fn handle_phone_contacts_add<S: StoragePort + 'static>(
             avatar: req.avatar,
         },
     );
+    let _ = state
+        .domain
+        .storage()
+        .save_phone_contact(&PersistedPhoneContactRow {
+            id: contact.id.clone(),
+            player_key: req.player.clone(),
+            name: contact.name.clone(),
+            number: contact.number.clone(),
+            avatar: contact.avatar.clone(),
+        });
     Json(serde_json::json!({ "ok": true, "player": req.player, "contact": contact }))
 }
 
@@ -2756,6 +3338,14 @@ async fn handle_phone_sms_send<S: StoragePort + 'static>(
             timestamp_ms: ts,
         },
     );
+    let _ = state.domain.storage().save_phone_sms(&PersistedPhoneSmsRow {
+        id: sms.id.clone(),
+        player_key: req.player.clone(),
+        sender: sms.from.clone(),
+        recipient: sms.to.clone(),
+        body: sms.text.clone(),
+        timestamp_ms: sms.timestamp_ms,
+    });
     let ev = GameEvent::custom("phone_sms", ts, serde_json::to_value(&sms).unwrap_or_default());
     let _stamped = state.events.dispatch(
         &EventContext {
@@ -2959,6 +3549,8 @@ async fn handle_ws_connection<S: StoragePort + 'static>(
                 weapon_hash: 0,
                 model_hash: 0,
                 aim_target: None,
+                appearance: None,
+                radio_channel: None,
                 auto_spawn_teleported: false,
                 telemetry: None,
                 key_ring: SessionKeyRing::new_random(session_id),
@@ -3028,6 +3620,7 @@ async fn handle_ws_connection<S: StoragePort + 'static>(
     }
 
     send_task.abort();
+    state.voice_limiter.remove_session(session_id);
     state.emit_anticheat(AntiCheatSignal::SessionDisconnected { session_id });
     let removed = state.sessions.write().unwrap().remove(&session_id);
     if let Some(s) = removed {
@@ -3139,6 +3732,11 @@ pub fn build_router<S: StoragePort + 'static>(state: Arc<RpServerState<S>>) -> R
         .route("/api/admin/bans", get(handle_admin_bans_list::<S>).post(handle_admin_bans_add::<S>))
         .route("/api/admin/bans/unban", post(handle_admin_bans_unban::<S>))
         .route("/api/admin/security/rotate-keys", post(handle_admin_rotate_keys::<S>))
+        .route("/api/admin/resources", get(handle_admin_resources_list::<S>))
+        .route("/api/admin/resources/{name}/start", post(handle_admin_resource_start::<S>))
+        .route("/api/admin/resources/{name}/stop", post(handle_admin_resource_stop::<S>))
+        .route("/api/admin/resources/{name}/restart", post(handle_admin_resource_restart::<S>))
+        .route("/ws/resource", get(handle_ws_resource_upgrade::<S>))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_admin_bearer::<S>,
@@ -3147,6 +3745,8 @@ pub fn build_router<S: StoragePort + 'static>(state: Arc<RpServerState<S>>) -> R
 
     let mut app = Router::new()
         .route("/health", get(handle_health))
+        .route("/metrics", get(handle_prometheus_metrics::<S>))
+        .route("/nui-resources/{resource}/{*path}", get(handle_nui_resource_asset::<S>))
         .route("/api/status", get(handle_status::<S>))
         .route("/api/auth/register", post(handle_auth_register::<S>))
         .route("/api/auth/login", post(handle_auth_login::<S>))
@@ -3261,6 +3861,75 @@ async fn handle_admin_rotate_keys<S: StoragePort + 'static>(
 ) -> Json<serde_json::Value> {
     let rotated = state.rotate_all_session_keys();
     Json(serde_json::json!({ "ok": true, "rotated_sessions": rotated }))
+}
+
+async fn handle_admin_resources_list<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+) -> Json<serde_json::Value> {
+    let list = state.resources.list();
+    Json(serde_json::json!({ "count": list.len(), "resources": list }))
+}
+
+async fn handle_admin_resource_start<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    AxumPath(name): AxumPath<String>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    match state.resources.start(&name) {
+        Ok(r) => (StatusCode::OK, Json(serde_json::json!({ "ok": true, "resource": r }))),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": e }))),
+    }
+}
+
+async fn handle_admin_resource_stop<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    AxumPath(name): AxumPath<String>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    match state.resources.stop(&name) {
+        Ok(r) => (StatusCode::OK, Json(serde_json::json!({ "ok": true, "resource": r }))),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": e }))),
+    }
+}
+
+async fn handle_admin_resource_restart<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    AxumPath(name): AxumPath<String>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    match state.resources.restart(&name) {
+        Ok(r) => (StatusCode::OK, Json(serde_json::json!({ "ok": true, "resource": r }))),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": e }))),
+    }
+}
+
+async fn handle_ws_resource_upgrade<S: StoragePort + 'static>(
+    ws: WebSocketUpgrade,
+    State(state): State<Arc<RpServerState<S>>>,
+) -> Response {
+    ws.on_upgrade(move |socket| handle_ws_resource_connection(socket, state))
+}
+
+async fn handle_ws_resource_connection<S: StoragePort + 'static>(
+    socket: WebSocket,
+    state: Arc<RpServerState<S>>,
+) {
+    let (mut ws_tx, mut ws_rx) = socket.split();
+    let mut ev_rx = state.resource_event_tx.subscribe();
+    let send_task = tokio::spawn(async move {
+        while let Ok(ev) = ev_rx.recv().await {
+            if let Ok(json) = serde_json::to_string(&ev) {
+                if ws_tx.send(Message::Text(json.into())).await.is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    while let Some(Ok(frame)) = ws_rx.next().await {
+        if let Message::Text(txt) = frame {
+            if let Ok(act) = serde_json::from_str::<ScriptAction>(&txt) {
+                state.execute_script_actions(vec![act]);
+            }
+        }
+    }
+    send_task.abort();
 }
 
 pub struct RunningServer {

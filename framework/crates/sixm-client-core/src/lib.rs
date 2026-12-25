@@ -2,6 +2,7 @@ pub mod backend;
 pub mod interpolation;
 pub mod ipc;
 pub mod runtime;
+pub mod voice;
 
 pub use backend::{GameBackend, LocalPlayerSample};
 pub use interpolation::{

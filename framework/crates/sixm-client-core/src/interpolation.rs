@@ -60,6 +60,7 @@ pub struct TimedSnapshot {
     pub weapon_hash: u32,
     pub model_hash: u32,
     pub aim_target: Option<Vec3>,
+    pub appearance: Option<sixm_protocol::PlayerAppearanceState>,
 }
 
 /// Per-entity timestamped ring buffer providing smooth 60Hz+ interpolation with bounded
@@ -125,6 +126,7 @@ impl SnapshotBuffer {
                 weapon_hash: first.weapon_hash,
                 model_hash: first.model_hash,
                 aim_target: first.aim_target,
+                appearance: first.appearance.clone(),
             });
         }
 
@@ -146,6 +148,7 @@ impl SnapshotBuffer {
                 weapon_hash: last.weapon_hash,
                 model_hash: last.model_hash,
                 aim_target: last.aim_target,
+                appearance: last.appearance.clone(),
             });
         }
 
@@ -169,6 +172,7 @@ impl SnapshotBuffer {
                     weapon_hash: src.weapon_hash,
                     model_hash: b.model_hash,
                     aim_target: b.aim_target,
+                    appearance: b.appearance.clone(),
                 });
             }
         }
@@ -219,6 +223,7 @@ impl RemoteInterpolator {
             weapon_hash: entity.weapon_hash,
             model_hash: entity.model_hash,
             aim_target: entity.aim_target,
+            appearance: entity.appearance.clone(),
         });
     }
 
@@ -275,6 +280,7 @@ mod tests {
             weapon_hash: 0x1B06D571,
             model_hash: 0x072B3FF4,
             aim_target: None,
+            appearance: None,
         }
     }
 
@@ -336,6 +342,7 @@ mod tests {
             weapon_hash: 0,
             model_hash: 0,
             aim_target: None,
+            appearance: None,
         };
         interp.push_snapshot(1000, 1000, &mk_ent(0.0));
         interp.push_snapshot(1050, 1050, &mk_ent(5.0));

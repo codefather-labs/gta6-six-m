@@ -3,7 +3,9 @@ pub mod catalog;
 pub mod config;
 pub mod debug_router;
 pub mod events;
+pub mod scripting;
 pub mod server;
+pub mod voice;
 
 pub use anticheat::{
     anticheat_rule_catalog, is_reserved_client_game_event, is_reserved_client_resource_event,
@@ -55,6 +57,8 @@ mod tests {
                 weapon_hash: 0,
                 model_hash: 0,
                 aim_target: None,
+                appearance: None,
+                radio_channel: None,
                 auto_spawn_teleported: false,
                 telemetry: None,
                 key_ring: sixm_protocol::SessionKeyRing::new_random(sid),
@@ -101,6 +105,8 @@ mod tests {
                     weapon_hash: 0,
                     model_hash: 0,
                     aim_target: None,
+                    appearance: None,
+                    radio_channel: None,
                     auto_spawn_teleported: false,
                     telemetry: None,
                     key_ring: sixm_protocol::SessionKeyRing::new_random(sid),

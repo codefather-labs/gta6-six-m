@@ -396,6 +396,53 @@ impl CatalogRegistry {
         })
     }
 
+    /// P1.2: Validates synced apparel hashes against `apparel_compatibility.json`.
+    /// Rejects 0 hashes, >32 items, or unknown/crash-risk hashes when the catalog is loaded.
+    pub fn validate_apparel_hashes(&self, hashes: &[u32]) -> Result<(), String> {
+        if hashes.len() > 32 {
+            return Err(format!("too many apparel items ({} > 32)", hashes.len()));
+        }
+        if hashes.contains(&0) {
+            return Err("apparel hash 0x00000000 is invalid".into());
+        }
+        let guard = self.apparel_compat.read().unwrap();
+        let Some(arr) = guard.get("garments").and_then(|v| v.as_array()) else {
+            return Ok(());
+        };
+        if arr.is_empty() {
+            return Ok(());
+        }
+        let known: HashSet<u32> = arr
+            .iter()
+            .filter_map(|v| {
+                let is_crash = v
+                    .get("crash_risk")
+                    .and_then(|b| b.as_bool())
+                    .unwrap_or(false);
+                if is_crash {
+                    return None;
+                }
+                v.get("hash").and_then(|h| h.as_str()).and_then(parse_hex_u32)
+            })
+            .collect();
+        if known.is_empty() {
+            return Ok(());
+        }
+        let mut invalid = Vec::new();
+        for &h in hashes {
+            if !known.contains(&h) {
+                invalid.push(format!("0x{h:08x}"));
+            }
+        }
+        if !invalid.is_empty() {
+            return Err(format!(
+                "unknown or crash-risk apparel hashes rejected: [{}]",
+                invalid.join(", ")
+            ));
+        }
+        Ok(())
+    }
+
     pub fn validate_apparel_items(&self, item_hashes: &[u32], body_type: Option<&str>, force_probe: bool) -> Result<(), String> {
         if force_probe || item_hashes.is_empty() {
             return Ok(());
@@ -555,6 +602,24 @@ impl CatalogRegistry {
             entry.businesses.push(rec.clone());
         }
         Ok(rec)
+    }
+
+    pub fn hydrate_owned_asset(&self, player_key: &str, rec: OwnedAssetRecord) {
+        let mut own = self.ownership.write().unwrap();
+        let entry = own
+            .entry(player_key.to_string())
+            .or_insert_with(|| PlayerOwnedAssets {
+                player_key: player_key.to_string(),
+                ..Default::default()
+            });
+        let target_vec = match rec.kind.as_str() {
+            "garage" => &mut entry.garages,
+            "property" => &mut entry.properties,
+            _ => &mut entry.businesses,
+        };
+        if !target_vec.iter().any(|b| b.id == rec.id) {
+            target_vec.push(rec);
+        }
     }
 
     pub fn assign_property(&self, player_key: &str, property_id: &str, now_ms: i64) -> Result<OwnedAssetRecord, String> {

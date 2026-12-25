@@ -151,6 +151,7 @@ impl VodkaGameBackend {
                     motion,
                     weapon_hash,
                     model_hash,
+                    ..
                 } => {
                     if let Some(ent) = self.remotes.write().unwrap().get_mut(entity_id) {
                         ent.transform = *transform;
@@ -243,6 +244,7 @@ impl GameBackend for VodkaGameBackend {
             state.motion,
             state.weapon_hash,
             state.model_hash,
+            state.appearance.clone(),
         );
     }
 

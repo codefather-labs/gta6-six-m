@@ -1,4 +1,11 @@
-import type { CharacterDto, ChatMessage, InventoryDto, NuiEnvelope } from "./protocol";
+import type {
+  CharacterDto,
+  ChatMessage,
+  InventoryDto,
+  KillFeedEntry,
+  NuiEnvelope,
+  ScoreboardPlayerDto,
+} from "./protocol";
 
 export interface NuiViewState {
   connected: boolean;
@@ -9,6 +16,13 @@ export interface NuiViewState {
   nearbyCount: number;
   pingMs: number;
   chatLog: ChatMessage[];
+  killFeed: KillFeedEntry[];
+  scoreboard: ScoreboardPlayerDto[];
+  scoreboardOpen: boolean;
+  resourceFrames: Record<string, string>;
+  voiceTalking: boolean;
+  voiceMode: string;
+  voiceSpeakers: string[];
   inventoryOpen: boolean;
   debugOpen: boolean;
   ipcLog: string[];
@@ -24,6 +38,13 @@ export function initialNuiState(): NuiViewState {
     nearbyCount: 0,
     pingMs: 0,
     chatLog: [],
+    killFeed: [],
+    scoreboard: [],
+    scoreboardOpen: false,
+    resourceFrames: {},
+    voiceTalking: false,
+    voiceMode: "Normal",
+    voiceSpeakers: [],
     inventoryOpen: false,
     debugOpen: false,
     ipcLog: [],
@@ -63,6 +84,43 @@ export function reduceNuiState(state: NuiViewState, msg: NuiEnvelope): NuiViewSt
       return {
         ...state,
         characterList: msg.characters,
+        ipcLog: nextLog,
+      };
+    case "kill_feed":
+      return {
+        ...state,
+        killFeed: [
+          ...state.killFeed.slice(-5),
+          {
+            killer_entity_id: msg.killer_entity_id,
+            killer_name: msg.killer_name,
+            victim_entity_id: msg.victim_entity_id,
+            victim_name: msg.victim_name,
+            weapon_hash: msg.weapon_hash,
+            headshot: msg.headshot,
+            timestamp_ms: msg.timestamp_ms,
+          },
+        ],
+        ipcLog: nextLog,
+      };
+    case "scoreboard":
+      return {
+        ...state,
+        scoreboard: msg.players,
+        ipcLog: nextLog,
+      };
+    case "mount_resource_frame":
+      return {
+        ...state,
+        resourceFrames: { ...state.resourceFrames, [msg.resource]: msg.url },
+        ipcLog: nextLog,
+      };
+    case "voice_state":
+      return {
+        ...state,
+        voiceTalking: msg.talking,
+        voiceMode: msg.mode,
+        voiceSpeakers: msg.active_speakers,
         ipcLog: nextLog,
       };
     default:

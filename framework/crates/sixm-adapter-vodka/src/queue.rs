@@ -1,6 +1,6 @@
 use sixm_protocol::{
-    AdminAction, EntityTransform, PlayerMotionFlags, RemoteVehicleState, Vec3,
-    WorldEnvironmentState,
+    AdminAction, EntityTransform, PlayerAppearanceState, PlayerMotionFlags, RemoteVehicleState,
+    Vec3, WorldEnvironmentState,
 };
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
@@ -21,6 +21,7 @@ pub enum GameTickCommand {
         motion: PlayerMotionFlags,
         weapon_hash: u32,
         model_hash: u32,
+        appearance: Option<PlayerAppearanceState>,
     },
     DespawnRemote {
         entity_id: Uuid,
@@ -43,7 +44,18 @@ pub enum GameTickCommand {
 struct QueueInner {
     capacity: usize,
     ordered: VecDeque<GameTickCommand>,
-    coalesced_updates: HashMap<Uuid, (EntityTransform, u16, u16, PlayerMotionFlags, u32, u32)>,
+    coalesced_updates: HashMap<
+        Uuid,
+        (
+            EntityTransform,
+            u16,
+            u16,
+            PlayerMotionFlags,
+            u32,
+            u32,
+            Option<PlayerAppearanceState>,
+        ),
+    >,
     dropped_count: u64,
 }
 
@@ -89,6 +101,7 @@ impl TickCommandQueue {
             PlayerMotionFlags::default(),
             0,
             0,
+            None,
         );
     }
 
@@ -101,10 +114,21 @@ impl TickCommandQueue {
         motion: PlayerMotionFlags,
         weapon_hash: u32,
         model_hash: u32,
+        appearance: Option<PlayerAppearanceState>,
     ) {
         let mut g = self.inner.lock().unwrap();
-        g.coalesced_updates
-            .insert(entity_id, (transform, health, armor, motion, weapon_hash, model_hash));
+        g.coalesced_updates.insert(
+            entity_id,
+            (
+                transform,
+                health,
+                armor,
+                motion,
+                weapon_hash,
+                model_hash,
+                appearance,
+            ),
+        );
     }
 
     pub fn push_despawn(&self, entity_id: Uuid) {
@@ -189,7 +213,7 @@ impl TickCommandQueue {
                 .copied()
                 .collect();
             for entity_id in keys {
-                if let Some((transform, health, armor, motion, weapon_hash, model_hash)) =
+                if let Some((transform, health, armor, motion, weapon_hash, model_hash, appearance)) =
                     g.coalesced_updates.remove(&entity_id)
                 {
                     out.push(GameTickCommand::UpdateRemote {
@@ -200,6 +224,7 @@ impl TickCommandQueue {
                         motion,
                         weapon_hash,
                         model_hash,
+                        appearance,
                     });
                 }
             }

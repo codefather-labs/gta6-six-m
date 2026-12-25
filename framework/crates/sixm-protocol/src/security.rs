@@ -414,6 +414,18 @@ pub fn canonical_admin_action_payload(action: &crate::AdminAction) -> Vec<u8> {
     serde_json::to_vec(action).unwrap_or_default()
 }
 
+/// Canonical payload bytes for `ServerMessage::RespawnCommand` signing/verification (P1.1).
+pub fn canonical_respawn_payload(position: crate::Vec3, heading: f32, health: u16) -> Vec<u8> {
+    let mut out = Vec::with_capacity(18);
+    out.extend_from_slice(&position.x.to_bits().to_be_bytes());
+    out.extend_from_slice(&position.y.to_bits().to_be_bytes());
+    out.extend_from_slice(&position.z.to_bits().to_be_bytes());
+    out.extend_from_slice(&heading.to_bits().to_be_bytes());
+    out.extend_from_slice(&health.to_be_bytes());
+    out
+}
+
 pub const CMD_KIND_TELEPORT: u8 = 0x01;
 pub const CMD_KIND_ADMIN_ACTION: u8 = 0x02;
+pub const CMD_KIND_RESPAWN: u8 = 0x03;
 

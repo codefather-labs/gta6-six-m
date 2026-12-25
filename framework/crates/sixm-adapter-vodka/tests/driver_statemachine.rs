@@ -161,6 +161,7 @@ async fn direct_scarlett_engine_drives_invincible_freeroam_campaign_filter_and_b
         motion: PlayerMotionFlags::default(),
         weapon_hash: 0,
         model_hash: 0,
+        appearance: None,
     }]);
     engine.step_tick_commands(&[GameTickCommand::DespawnRemote { entity_id: bot_id }]);
     assert!(engine.slot_state(&bot_id).is_none());
@@ -792,6 +793,7 @@ async fn p0_remote_ped_entity_handle_128_abi_weapon_jump_and_interpolation_callb
         weapon_hash: 0x1B06_D571,
         model_hash: 0x072B_3FF4,
         aim_target: None,
+        appearance: None,
     };
     let mut e2 = e1.clone();
     e2.transform.position.x = 110.0;
@@ -816,6 +818,11 @@ async fn p0_remote_ped_entity_handle_128_abi_weapon_jump_and_interpolation_callb
         motion: sampled[0].motion,
         weapon_hash: sampled[0].weapon_hash,
         model_hash: sampled[0].model_hash,
+        appearance: Some(sixm_protocol::PlayerAppearanceState {
+            model_hash: 0x072B_3FF4,
+            apparel_hashes: vec![0x1122_3344],
+            version: 1,
+        }),
     }]);
     engine.step_tick_commands(&[GameTickCommand::DespawnRemote {
         entity_id: remote_id,

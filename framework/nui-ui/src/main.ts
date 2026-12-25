@@ -50,13 +50,24 @@ function mountShell(): void {
         <div class="hud-top">
           <span class="adapter-pill" id="nui-adapter-pill">sixm</span>
           <span class="nearby-pill" id="nui-nearby-pill">Nearby: 0 · 0ms</span>
+          <span class="nearby-pill" id="nui-voice-pill">MIC: Normal</span>
         </div>
         <div id="hud-body"></div>
         <div class="hud-actions">
           <button id="btn-inv" type="button">Inventory (I)</button>
+          <button id="btn-score" type="button">Players (Tab)</button>
           <button id="btn-dbg" type="button">IPC Debug</button>
         </div>
       </section>
+
+      <section class="panel killfeed-panel" id="killfeed-stack" aria-label="Killfeed" style="display:none;position:fixed;top:16px;right:16px;width:300px"></section>
+
+      <section class="panel scoreboard-panel" id="scoreboard-panel" aria-label="Scoreboard" style="display:none;position:fixed;top:80px;left:50%;transform:translateX(-50%);width:420px">
+        <header class="panel-header"><span>VICE CITY PLAYERS (TAB)</span><span id="scoreboard-count">0</span></header>
+        <ul class="inv-list" id="scoreboard-list"></ul>
+      </section>
+
+      <div id="resource-frames" aria-label="Sandboxed Resource NUI Frames"></div>
 
       <section class="panel char-modal" id="char-modal" aria-label="Character Selection" style="display:none">
         <header class="panel-header"><span>CHARACTER SELECT</span></header>
@@ -112,6 +123,11 @@ function mountShell(): void {
     patchDom();
   });
 
+  document.getElementById("btn-score")?.addEventListener("click", () => {
+    state = { ...state, scoreboardOpen: !state.scoreboardOpen };
+    patchDom();
+  });
+
   const createForm = document.getElementById("create-char-form");
   createForm?.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -122,11 +138,15 @@ function mountShell(): void {
     }
   });
 
-  // Esc releases focus back to GTA VI game window
+  // Esc releases focus back to GTA VI game window; Tab toggles live player scoreboard
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       (document.activeElement as HTMLElement | null)?.blur?.();
       sendIpc({ kind: "set_focus", has_focus: false, has_cursor: false });
+    } else if (e.key === "Tab") {
+      e.preventDefault();
+      state = { ...state, scoreboardOpen: !state.scoreboardOpen };
+      patchDom();
     }
   });
 }
@@ -142,6 +162,64 @@ function patchDom(): void {
 
   const nearbyPill = document.getElementById("nui-nearby-pill");
   if (nearbyPill) nearbyPill.textContent = `Nearby: ${state.nearbyCount} · ${state.pingMs}ms`;
+
+  const voicePill = document.getElementById("nui-voice-pill");
+  if (voicePill) {
+    voicePill.textContent = state.voiceTalking
+      ? `TX (${state.voiceMode})`
+      : `MIC: ${state.voiceMode}`;
+  }
+
+  const kfStack = document.getElementById("killfeed-stack");
+  if (kfStack) {
+    kfStack.style.display = state.killFeed.length > 0 ? "" : "none";
+    kfStack.innerHTML = state.killFeed
+      .map(
+        (k) =>
+          `<div class="chat-line"><strong>${escapeHtml(k.killer_name)}</strong> ${
+            k.headshot ? "⌖" : "☠"
+          } <strong>${escapeHtml(k.victim_name)}</strong></div>`
+      )
+      .join("");
+  }
+
+  const sbPanel = document.getElementById("scoreboard-panel");
+  if (sbPanel) {
+    sbPanel.style.display = state.scoreboardOpen ? "" : "none";
+    const sbCount = document.getElementById("scoreboard-count");
+    if (sbCount) sbCount.textContent = String(state.scoreboard.length);
+    const sbList = document.getElementById("scoreboard-list");
+    if (sbList) {
+      sbList.innerHTML =
+        state.scoreboard.length === 0
+          ? `<li class="muted">No players synced</li>`
+          : state.scoreboard
+              .map(
+                (p) =>
+                  `<li><span>${escapeHtml(p.display_name)} (${escapeHtml(p.job_id)})</span><span>${p.ping_ms}ms</span></li>`
+              )
+              .join("");
+    }
+  }
+
+  // Mount sandboxed third-party resource iframes idempotently (<iframe sandbox="allow-scripts">)
+  const frameHost = document.getElementById("resource-frames");
+  if (frameHost) {
+    for (const [resName, url] of Object.entries(state.resourceFrames)) {
+      const existing = frameHost.querySelector<HTMLIFrameElement>(
+        `iframe[data-resource="${CSS.escape(resName)}"]`
+      );
+      if (!existing) {
+        const iframe = document.createElement("iframe");
+        iframe.dataset.resource = resName;
+        iframe.setAttribute("sandbox", "allow-scripts");
+        iframe.src = url;
+        iframe.style.cssText =
+          "position:fixed;inset:0;width:100vw;height:100vh;border:0;pointer-events:none;background:transparent;";
+        frameHost.appendChild(iframe);
+      }
+    }
+  }
 
   const chatLines = document.getElementById("chat-lines");
   if (chatLines) {
@@ -252,6 +330,12 @@ function connectIpc(): void {
   socket.onmessage = (ev) => {
     try {
       const msg = JSON.parse(String(ev.data)) as NuiEnvelope;
+      if (msg.kind === "resource_ui") {
+        const target = document.querySelector<HTMLIFrameElement>(
+          `iframe[data-resource="${CSS.escape(msg.resource)}"]`
+        );
+        target?.contentWindow?.postMessage({ action: msg.action, data: msg.data }, "*");
+      }
       state = reduceNuiState(state, msg);
       patchDom();
     } catch {

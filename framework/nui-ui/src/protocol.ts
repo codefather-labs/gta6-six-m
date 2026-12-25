@@ -48,6 +48,23 @@ export interface ChatMessage {
   timestamp_ms: number;
 }
 
+export interface KillFeedEntry {
+  killer_entity_id: string;
+  killer_name: string;
+  victim_entity_id: string;
+  victim_name: string;
+  weapon_hash: number;
+  headshot: boolean;
+  timestamp_ms: number;
+}
+
+export interface ScoreboardPlayerDto {
+  entity_id: string;
+  display_name: string;
+  job_id: string;
+  ping_ms: number;
+}
+
 export type NuiEnvelope =
   | {
       kind: "hud_state";
@@ -58,9 +75,13 @@ export type NuiEnvelope =
       nearby_count: number;
       ping_ms: number;
     }
-  | { kind: "chat_line" } & ChatMessage
+  | ({ kind: "chat_line" } & ChatMessage)
   | { kind: "character_list"; account_id: string; characters: CharacterDto[] }
   | { kind: "resource_ui"; resource: string; action: string; data: unknown }
+  | ({ kind: "kill_feed" } & KillFeedEntry)
+  | { kind: "scoreboard"; players: ScoreboardPlayerDto[] }
+  | { kind: "mount_resource_frame"; resource: string; url: string }
+  | { kind: "voice_state"; talking: boolean; mode: string; active_speakers: string[] }
   | { kind: "submit_chat"; text: string }
   | { kind: "request_select_character"; character_id: string }
   | { kind: "request_create_character"; first_name: string; last_name: string }

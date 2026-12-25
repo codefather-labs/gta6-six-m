@@ -31,6 +31,50 @@ pub struct AuthCredentialRow {
     pub created_at_ms: i64,
 }
 
+/// Persisted owned business/property/garage row in SQLite `owned_assets` (P1.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersistedOwnedAssetRow {
+    pub player_key: String,
+    pub asset_id: String,
+    pub name: String,
+    pub kind: String,
+    pub assigned_at_ms: i64,
+}
+
+/// Persisted owned vehicle row in SQLite `owned_vehicles` (P1.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersistedOwnedVehicleRow {
+    pub player_key: String,
+    pub model: String,
+    pub model_hash: String,
+    pub mod_hashes_json: String,
+    pub primary_colour: Option<i32>,
+    pub secondary_colour: Option<i32>,
+    pub livery: Option<i32>,
+    pub assigned_at_ms: i64,
+}
+
+/// Persisted phone contact row in SQLite `phone_contacts` (P1.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersistedPhoneContactRow {
+    pub id: String,
+    pub player_key: String,
+    pub name: String,
+    pub number: String,
+    pub avatar: String,
+}
+
+/// Persisted phone SMS row in SQLite `phone_sms` (P1.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersistedPhoneSmsRow {
+    pub id: String,
+    pub player_key: String,
+    pub sender: String,
+    pub recipient: String,
+    pub body: String,
+    pub timestamp_ms: i64,
+}
+
 /// Driven persistence port (Hexagonal Architecture).
 pub trait StoragePort: Send + Sync {
     fn get_or_create_account(&self, username: &str, now_ms: i64) -> Result<Account, DomainError>;
@@ -90,6 +134,46 @@ pub trait StoragePort: Send + Sync {
 
     fn get_auth_credential(&self, _username: &str) -> Result<Option<AuthCredentialRow>, DomainError> {
         Ok(None)
+    }
+
+    fn save_character_appearance(
+        &self,
+        _character_id: Uuid,
+        _appearance: &sixm_protocol::PlayerAppearanceState,
+    ) -> Result<(), DomainError> {
+        Ok(())
+    }
+
+    fn load_character_appearance(
+        &self,
+        _character_id: Uuid,
+    ) -> Result<Option<sixm_protocol::PlayerAppearanceState>, DomainError> {
+        Ok(None)
+    }
+
+    fn save_owned_asset(&self, _row: &PersistedOwnedAssetRow) -> Result<(), DomainError> {
+        Ok(())
+    }
+    fn load_all_owned_assets(&self) -> Result<Vec<PersistedOwnedAssetRow>, DomainError> {
+        Ok(Vec::new())
+    }
+    fn save_owned_vehicle(&self, _row: &PersistedOwnedVehicleRow) -> Result<(), DomainError> {
+        Ok(())
+    }
+    fn load_all_owned_vehicles(&self) -> Result<Vec<PersistedOwnedVehicleRow>, DomainError> {
+        Ok(Vec::new())
+    }
+    fn save_phone_contact(&self, _row: &PersistedPhoneContactRow) -> Result<(), DomainError> {
+        Ok(())
+    }
+    fn load_all_phone_contacts(&self) -> Result<Vec<PersistedPhoneContactRow>, DomainError> {
+        Ok(Vec::new())
+    }
+    fn save_phone_sms(&self, _row: &PersistedPhoneSmsRow) -> Result<(), DomainError> {
+        Ok(())
+    }
+    fn load_all_phone_sms(&self) -> Result<Vec<PersistedPhoneSmsRow>, DomainError> {
+        Ok(Vec::new())
     }
 }
 
@@ -189,6 +273,46 @@ impl SqliteStorage {
                 salt_hex TEXT NOT NULL,
                 password_hash_hex TEXT NOT NULL,
                 created_at_ms INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS character_appearances (
+                character_id TEXT PRIMARY KEY,
+                model_hash INTEGER NOT NULL,
+                apparel_hashes_json TEXT NOT NULL,
+                version INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS owned_assets (
+                player_key TEXT NOT NULL,
+                asset_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                assigned_at_ms INTEGER NOT NULL,
+                PRIMARY KEY (player_key, kind, asset_id)
+            );
+            CREATE TABLE IF NOT EXISTS owned_vehicles (
+                player_key TEXT NOT NULL,
+                model TEXT NOT NULL,
+                model_hash TEXT NOT NULL,
+                mod_hashes_json TEXT NOT NULL,
+                primary_colour INTEGER,
+                secondary_colour INTEGER,
+                livery INTEGER,
+                assigned_at_ms INTEGER NOT NULL,
+                PRIMARY KEY (player_key, model_hash, assigned_at_ms)
+            );
+            CREATE TABLE IF NOT EXISTS phone_contacts (
+                id TEXT PRIMARY KEY,
+                player_key TEXT NOT NULL,
+                name TEXT NOT NULL,
+                number TEXT NOT NULL,
+                avatar TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS phone_sms (
+                id TEXT PRIMARY KEY,
+                player_key TEXT NOT NULL,
+                sender TEXT NOT NULL,
+                recipient TEXT NOT NULL,
+                body TEXT NOT NULL,
+                timestamp_ms INTEGER NOT NULL
             );
             ",
         )
@@ -688,5 +812,207 @@ impl StoragePort for SqliteStorage {
         )
         .optional()
         .map_err(|e| DomainError::Storage(e.to_string()))
+    }
+
+    fn save_character_appearance(
+        &self,
+        character_id: Uuid,
+        appearance: &sixm_protocol::PlayerAppearanceState,
+    ) -> Result<(), DomainError> {
+        let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        let hashes_json = serde_json::to_string(&appearance.apparel_hashes)
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        conn.execute(
+            "INSERT OR REPLACE INTO character_appearances (character_id, model_hash, apparel_hashes_json, version)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                character_id.to_string(),
+                appearance.model_hash as i64,
+                hashes_json,
+                appearance.version as i64,
+            ],
+        )
+        .map_err(|e| DomainError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    fn load_character_appearance(
+        &self,
+        character_id: Uuid,
+    ) -> Result<Option<sixm_protocol::PlayerAppearanceState>, DomainError> {
+        let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        conn.query_row(
+            "SELECT model_hash, apparel_hashes_json, version FROM character_appearances WHERE character_id = ?1",
+            params![character_id.to_string()],
+            |r| {
+                let mh: i64 = r.get(0)?;
+                let hj: String = r.get(1)?;
+                let ver: i64 = r.get(2)?;
+                let apparel_hashes: Vec<u32> = serde_json::from_str(&hj).unwrap_or_default();
+                Ok(sixm_protocol::PlayerAppearanceState {
+                    model_hash: mh as u32,
+                    apparel_hashes,
+                    version: ver as u32,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| DomainError::Storage(e.to_string()))
+    }
+
+    fn save_owned_asset(&self, row: &PersistedOwnedAssetRow) -> Result<(), DomainError> {
+        let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        conn.execute(
+            "INSERT OR REPLACE INTO owned_assets (player_key, asset_id, name, kind, assigned_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![row.player_key, row.asset_id, row.name, row.kind, row.assigned_at_ms],
+        )
+        .map_err(|e| DomainError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    fn load_all_owned_assets(&self) -> Result<Vec<PersistedOwnedAssetRow>, DomainError> {
+        let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        let mut stmt = conn
+            .prepare("SELECT player_key, asset_id, name, kind, assigned_at_ms FROM owned_assets")
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(PersistedOwnedAssetRow {
+                    player_key: r.get(0)?,
+                    asset_id: r.get(1)?,
+                    name: r.get(2)?,
+                    kind: r.get(3)?,
+                    assigned_at_ms: r.get(4)?,
+                })
+            })
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| DomainError::Storage(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    fn save_owned_vehicle(&self, row: &PersistedOwnedVehicleRow) -> Result<(), DomainError> {
+        let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        conn.execute(
+            "INSERT OR REPLACE INTO owned_vehicles (player_key, model, model_hash, mod_hashes_json, primary_colour, secondary_colour, livery, assigned_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                row.player_key,
+                row.model,
+                row.model_hash,
+                row.mod_hashes_json,
+                row.primary_colour,
+                row.secondary_colour,
+                row.livery,
+                row.assigned_at_ms
+            ],
+        )
+        .map_err(|e| DomainError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    fn load_all_owned_vehicles(&self) -> Result<Vec<PersistedOwnedVehicleRow>, DomainError> {
+        let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        let mut stmt = conn
+            .prepare("SELECT player_key, model, model_hash, mod_hashes_json, primary_colour, secondary_colour, livery, assigned_at_ms FROM owned_vehicles")
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(PersistedOwnedVehicleRow {
+                    player_key: r.get(0)?,
+                    model: r.get(1)?,
+                    model_hash: r.get(2)?,
+                    mod_hashes_json: r.get(3)?,
+                    primary_colour: r.get(4)?,
+                    secondary_colour: r.get(5)?,
+                    livery: r.get(6)?,
+                    assigned_at_ms: r.get(7)?,
+                })
+            })
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| DomainError::Storage(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    fn save_phone_contact(&self, row: &PersistedPhoneContactRow) -> Result<(), DomainError> {
+        let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        conn.execute(
+            "INSERT OR REPLACE INTO phone_contacts (id, player_key, name, number, avatar)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![row.id, row.player_key, row.name, row.number, row.avatar],
+        )
+        .map_err(|e| DomainError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    fn load_all_phone_contacts(&self) -> Result<Vec<PersistedPhoneContactRow>, DomainError> {
+        let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        let mut stmt = conn
+            .prepare("SELECT id, player_key, name, number, avatar FROM phone_contacts")
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(PersistedPhoneContactRow {
+                    id: r.get(0)?,
+                    player_key: r.get(1)?,
+                    name: r.get(2)?,
+                    number: r.get(3)?,
+                    avatar: r.get(4)?,
+                })
+            })
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| DomainError::Storage(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    fn save_phone_sms(&self, row: &PersistedPhoneSmsRow) -> Result<(), DomainError> {
+        let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        conn.execute(
+            "INSERT OR REPLACE INTO phone_sms (id, player_key, sender, recipient, body, timestamp_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                row.id,
+                row.player_key,
+                row.sender,
+                row.recipient,
+                row.body,
+                row.timestamp_ms
+            ],
+        )
+        .map_err(|e| DomainError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    fn load_all_phone_sms(&self) -> Result<Vec<PersistedPhoneSmsRow>, DomainError> {
+        let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        let mut stmt = conn
+            .prepare("SELECT id, player_key, sender, recipient, body, timestamp_ms FROM phone_sms ORDER BY timestamp_ms ASC")
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(PersistedPhoneSmsRow {
+                    id: r.get(0)?,
+                    player_key: r.get(1)?,
+                    sender: r.get(2)?,
+                    recipient: r.get(3)?,
+                    body: r.get(4)?,
+                    timestamp_ms: r.get(5)?,
+                })
+            })
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| DomainError::Storage(e.to_string()))?);
+        }
+        Ok(out)
     }
 }

@@ -1,0 +1,6 @@
+name = "vice_welcome"
+version = "1.0.0"
+author = "codefather-labs"
+server_scripts = ["server.lua"]
+nui_page = "ui/index.html"
+permissions = ["chat", "world"]

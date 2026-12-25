@@ -3,11 +3,12 @@ use crate::interpolation::RemoteInterpolator;
 use crate::ipc::{spawn_nui_ipc, NuiIpcHub, RunningNuiIpc};
 use futures_util::{SinkExt, StreamExt};
 use sixm_protocol::{
-    canonical_admin_action_payload, canonical_teleport_payload, decode_frame, encode_frame,
-    hex_decode_32, AdminAction, CharacterDto, ClientMessage, CommandAuthProof, CommandVerifyError,
-    FrameCodec, GameEvent, GameEventKind, InventoryDto, NuiEnvelope, RemoteEntityState,
-    RemoteVehicleState, ServerMessage, SessionKeyRing, Vec3, WorldEnvironmentState,
-    CMD_KIND_ADMIN_ACTION, CMD_KIND_TELEPORT, PROTOCOL_VERSION,
+    canonical_admin_action_payload, canonical_respawn_payload, canonical_teleport_payload,
+    decode_frame, encode_frame, hex_decode_32, AdminAction, CharacterDto, ClientMessage,
+    CommandAuthProof, CommandVerifyError, FrameCodec, GameEvent, GameEventKind, InventoryDto,
+    KillFeedEntry, NuiEnvelope, RemoteEntityState, RemoteVehicleState, ServerMessage,
+    SessionKeyRing, Vec3, WorldEnvironmentState, CMD_KIND_ADMIN_ACTION, CMD_KIND_RESPAWN,
+    CMD_KIND_TELEPORT, PROTOCOL_VERSION,
 };
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
@@ -51,6 +52,7 @@ pub struct ClientSnapshotState {
     pub ping_ms: u32,
     pub pong_count: u64,
     pub reconnect_count: u32,
+    pub killfeed: Vec<KillFeedEntry>,
 }
 
 /// CON-8 Client-side Cryptographic Command Gate.
@@ -135,6 +137,30 @@ impl SessionCommandVerifier {
             &payload,
             now_ms,
         );
+        if res.is_err() {
+            self.rejected_count += 1;
+        }
+        res
+    }
+
+    pub fn verify_respawn(
+        &mut self,
+        target_entity_id: Option<Uuid>,
+        position: Vec3,
+        heading: f32,
+        health: u16,
+        auth: Option<&CommandAuthProof>,
+        now_ms: i64,
+    ) -> Result<(), CommandVerifyError> {
+        let Some(ring) = self.key_ring.as_mut() else {
+            return Ok(());
+        };
+        let Some(proof) = auth else {
+            self.rejected_count += 1;
+            return Err(CommandVerifyError::MissingProof);
+        };
+        let payload = canonical_respawn_payload(position, heading, health);
+        let res = ring.verify_payload(proof, CMD_KIND_RESPAWN, target_entity_id, &payload, now_ms);
         if res.is_err() {
             self.rejected_count += 1;
         }
@@ -607,6 +633,83 @@ fn apply_server_message<B: GameBackend>(
             }
             push_hud_state(backend, state, nui_tx);
         }
+        ServerMessage::CombatHitApplied {
+            victim_id,
+            new_health,
+            new_armor,
+            ..
+        } => {
+            let is_local = {
+                let mut st = state.write().unwrap();
+                if let Some(c) = st.active_character.as_mut() {
+                    if c.id == victim_id {
+                        c.health = new_health;
+                        c.armor = new_armor;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            };
+            if is_local {
+                backend.execute_admin_action(AdminAction::SetHealth { health: new_health });
+                push_hud_state(backend, state, nui_tx);
+            }
+        }
+        ServerMessage::KillFeed(entry) => {
+            {
+                let mut st = state.write().unwrap();
+                st.killfeed.push(entry.clone());
+                if st.killfeed.len() > 20 {
+                    st.killfeed.remove(0);
+                }
+            }
+            let _ = nui_tx.send(NuiEnvelope::KillFeed(entry));
+        }
+        ServerMessage::RespawnCommand {
+            position,
+            heading,
+            health,
+            auth,
+        } => {
+            let now = now_unix_ms();
+            let local_cid = state
+                .read()
+                .unwrap()
+                .active_character
+                .as_ref()
+                .map(|c| c.id);
+            match verifier.verify_respawn(local_cid, position, heading, health, auth.as_ref(), now)
+            {
+                Ok(()) => {
+                    backend.teleport_local(position, Some(heading), false);
+                    backend.execute_admin_action(AdminAction::SetHealth { health });
+                    {
+                        let mut st = state.write().unwrap();
+                        if let Some(c) = st.active_character.as_mut() {
+                            c.health = health;
+                            c.armor = 0;
+                            c.transform.position = position;
+                            c.transform.heading = heading;
+                        }
+                    }
+                    push_hud_state(backend, state, nui_tx);
+                }
+                Err(err) => {
+                    let _ = cmd_tx.send(ClientMessage::GameEvent(GameEvent::custom(
+                        "client_security_alert",
+                        now,
+                        serde_json::json!({
+                            "command": "respawn",
+                            "reason": err.to_string(),
+                            "rejected_count": verifier.rejected_count,
+                        }),
+                    )));
+                }
+            }
+        }
         ServerMessage::ChatBroadcast(chat) => {
             let _ = nui_tx.send(NuiEnvelope::ChatLine(chat));
         }
@@ -674,6 +777,15 @@ fn apply_server_message<B: GameBackend>(
                     )));
                 }
             }
+        }
+        ServerMessage::VoiceFrame {
+            speaker_name, mode, ..
+        } => {
+            let _ = nui_tx.send(NuiEnvelope::VoiceState {
+                talking: false,
+                mode: mode.label(),
+                active_speakers: vec![speaker_name],
+            });
         }
         ServerMessage::Error { message, .. } => {
             backend.show_native_notification(&format!("Server Error: {message}"));

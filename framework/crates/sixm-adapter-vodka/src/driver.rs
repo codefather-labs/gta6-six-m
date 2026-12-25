@@ -138,6 +138,7 @@ pub enum RemotePedSlot {
         model_hash: u32,
         weapon_hash: u32,
         was_jumping: bool,
+        applied_appearance_version: u32,
     },
 }
 
@@ -769,6 +770,7 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                     transform,
                     motion,
                     weapon_hash,
+                    appearance,
                     ..
                 } => match st.remote_slots.get_mut(entity_id) {
                     Some(RemotePedSlot::PendingModelLoad { transform: tf, .. }) => {
@@ -778,6 +780,7 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                         handle,
                         weapon_hash: prev_weapon,
                         was_jumping,
+                        applied_appearance_version,
                         ..
                     }) => {
                         let h = *handle;
@@ -804,6 +807,38 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                             self.invoker.invoke(NativeId::TaskJump, &mut ctx);
                         }
                         *was_jumping = motion.is_jumping;
+                        // P1.2: Apply synced remote apparel/outfit changes on version bump
+                        if let Some(app) = appearance {
+                            if app.version > *applied_appearance_version
+                                && !app.apparel_hashes.is_empty()
+                            {
+                                ctx.reset();
+                                ctx.push_handle(h);
+                                let col_id = if self
+                                    .invoker
+                                    .invoke(NativeId::CopyPedOutfitToCollection, &mut ctx)
+                                {
+                                    ctx.result_i32()
+                                } else {
+                                    0
+                                };
+                                for &gh in &app.apparel_hashes {
+                                    ctx.reset();
+                                    ctx.push_i32(col_id);
+                                    ctx.push_u32(gh);
+                                    self.invoker
+                                        .invoke(NativeId::InsertOutfitCollectionItem, &mut ctx);
+                                }
+                                ctx.reset();
+                                ctx.push_handle(h);
+                                ctx.push_i32(col_id);
+                                self.invoker.invoke(
+                                    NativeId::ForceApplyOutfitFromCollectionToPed,
+                                    &mut ctx,
+                                );
+                                *applied_appearance_version = app.version;
+                            }
+                        }
                     }
                     None => {}
                 },
@@ -996,6 +1031,7 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                         model_hash,
                         weapon_hash: 0,
                         was_jumping: false,
+                        applied_appearance_version: 0,
                     },
                 );
             }
