@@ -1185,6 +1185,39 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                     snapshot: snap.clone(),
                     received_at_ms: Utc::now().timestamp_millis(),
                 });
+                // Auto-select or create a character if a live game adapter streams telemetry before NUI selection
+                let auto_acc = {
+                    let sessions = self.sessions.read().unwrap();
+                    sessions.get(&session_id).and_then(|s| {
+                        if s.character_id.is_none() {
+                            s.account_id
+                        } else {
+                            None
+                        }
+                    })
+                };
+                if let Some(acc_id) = auto_acc {
+                    let chosen = self
+                        .domain
+                        .list_characters(acc_id)
+                        .ok()
+                        .and_then(|v| v.into_iter().next())
+                        .or_else(|| self.domain.create_character(acc_id, "Jason", "Duval").ok());
+                    if let Some(c) = chosen {
+                        if let Some(s) = self.sessions.write().unwrap().get_mut(&session_id) {
+                            s.character_id = Some(c.id);
+                            s.display_name = Some(c.full_name());
+                        }
+                        let inv = self.domain.get_inventory(c.id).unwrap_or(rp_domain::Inventory {
+                            max_weight_grams: 25_000,
+                            items: vec![],
+                        });
+                        let _ = tx.send(ServerMessage::CharacterSelected {
+                            character: c.to_dto(),
+                            inventory: inv.to_dto(),
+                        });
+                    }
+                }
                 let updated = {
                     let mut sessions = self.sessions.write().unwrap();
                     if let Some(s) = sessions.get_mut(&session_id) {
