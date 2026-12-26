@@ -2273,6 +2273,7 @@ fn spawn_boot_flow_auto_confirm(_image_base: usize) {
                 l_param: isize,
             ) -> i32;
             fn IsWindowVisible(h_wnd: isize) -> i32;
+            fn GetWindowTextW(h_wnd: isize, lp_string: *mut u16, n_max_count: i32) -> i32;
             fn SetForegroundWindow(h_wnd: isize) -> i32;
             fn GetForegroundWindow() -> isize;
             fn GetWindowThreadProcessId(h_wnd: isize, lpdw_process_id: *mut u32) -> u32;
@@ -2292,82 +2293,107 @@ fn spawn_boot_flow_auto_confirm(_image_base: usize) {
             }
             1
         }
+        fn parse_draws_from_title(hwnd: isize) -> Option<u32> {
+            let mut buf = [0u16; 256];
+            let len = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+            if len <= 0 {
+                return None;
+            }
+            let title = String::from_utf16_lossy(&buf[..len as usize]);
+            let idx = title.find("draws/frame")?;
+            let before = title[..idx].trim_end();
+            let num_str = before.rsplit(|c: char| !c.is_ascii_digit()).next()?;
+            num_str.parse::<u32>().ok()
+        }
         const INPUT_KEYBOARD: u32 = 1;
         const KEYEVENTF_KEYUP: u32 = 0x0002;
         const VK_RETURN: u16 = 0x0D;
         const SCAN_ENTER: u16 = 0x1C;
 
         let my_pid = unsafe { GetCurrentProcessId() };
-        // Wait 6s for D3D12/shader init before focusing vodka.exe and pulsing Enter on IIS
-        std::thread::sleep(std::time::Duration::from_secs(6));
+        // Wait for VODKA window to reach the IIS ("Press X") screen (8..=30 draws/frame,
+        // typically 12 draws/frame), then send ONE clean Enter press (never spam during
+        // shader compile or loading sliders!).
         let mut pulses = 0u32;
+        let mut iis_stable_secs = 0u32;
 
-        for _ in 0..20 {
+        for _ in 0..90 {
+            std::thread::sleep(std::time::Duration::from_secs(1));
             if SCRIPT_TICK_ALIVE.load(Ordering::Acquire) || LOCAL_PED_SPAWNED.load(Ordering::Acquire) {
                 crate::append_log_line(&format!(
                     "[boot-skip] script_tick alive after {pulses} IIS confirm pulse(s); stopping auto-confirm"
                 ));
                 break;
             }
-            let mut fg = unsafe { GetForegroundWindow() };
-            let mut fg_pid: u32 = 0;
-            if fg != 0 {
-                unsafe {
-                    GetWindowThreadProcessId(fg, &mut fg_pid);
-                }
+            let mut fw = FindWin {
+                pid: my_pid,
+                hwnd: 0,
+            };
+            unsafe {
+                EnumWindows(find_my_win, (&mut fw as *mut FindWin) as isize);
             }
-            if fg_pid != my_pid {
-                let mut fw = FindWin {
-                    pid: my_pid,
-                    hwnd: 0,
-                };
-                unsafe {
-                    EnumWindows(find_my_win, (&mut fw as *mut FindWin) as isize);
-                    if fw.hwnd != 0 {
-                        SetForegroundWindow(fw.hwnd);
-                        fg = GetForegroundWindow();
-                        GetWindowThreadProcessId(fg, &mut fg_pid);
+            if fw.hwnd == 0 {
+                continue;
+            }
+            let draws = parse_draws_from_title(fw.hwnd).unwrap_or(0);
+            // Only press Enter on the exact IIS Press-X screen (12 draws/frame), NEVER on 8 draws/frame (loading sliders!)
+            if draws == 12 {
+                iis_stable_secs += 1;
+                if iis_stable_secs >= 3 {
+                    unsafe {
+                        let fg = GetForegroundWindow();
+                        let mut fg_pid: u32 = 0;
+                        if fg != 0 {
+                            GetWindowThreadProcessId(fg, &mut fg_pid);
+                        }
+                        if fg_pid != my_pid {
+                            SetForegroundWindow(fw.hwnd);
+                            std::thread::sleep(std::time::Duration::from_millis(120));
+                        }
+                    }
+                    let down = Input {
+                        r#type: INPUT_KEYBOARD,
+                        u: InputUnion {
+                            ki: KeybdInput {
+                                w_vk: VK_RETURN,
+                                w_scan: SCAN_ENTER,
+                                dw_flags: 0,
+                                time: 0,
+                                dw_extra_info: 0,
+                            },
+                            _pad: [0u8; 8],
+                        },
+                    };
+                    let up = Input {
+                        r#type: INPUT_KEYBOARD,
+                        u: InputUnion {
+                            ki: KeybdInput {
+                                w_vk: VK_RETURN,
+                                w_scan: SCAN_ENTER,
+                                dw_flags: KEYEVENTF_KEYUP,
+                                time: 0,
+                                dw_extra_info: 0,
+                            },
+                            _pad: [0u8; 8],
+                        },
+                    };
+                    let sent_down = unsafe { SendInput(1, &down, std::mem::size_of::<Input>() as i32) };
+                    std::thread::sleep(std::time::Duration::from_millis(90));
+                    let sent_up = unsafe { SendInput(1, &up, std::mem::size_of::<Input>() as i32) };
+                    pulses += 1;
+                    iis_stable_secs = 0;
+                    crate::append_log_line(&format!(
+                        "[boot-skip] IIS detected (draws={draws}) -> sent single Enter/A confirm pulse #{pulses} (sent={sent_down}/{sent_up})"
+                    ));
+                    // Wait 5s for loading sliders to start before re-checking
+                    std::thread::sleep(std::time::Duration::from_secs(4));
+                    if pulses >= 3 {
+                        break;
                     }
                 }
+            } else {
+                iis_stable_secs = 0;
             }
-            if fg_pid == my_pid {
-                let down = Input {
-                    r#type: INPUT_KEYBOARD,
-                    u: InputUnion {
-                        ki: KeybdInput {
-                            w_vk: VK_RETURN,
-                            w_scan: SCAN_ENTER,
-                            dw_flags: 0,
-                            time: 0,
-                            dw_extra_info: 0,
-                        },
-                        _pad: [0u8; 8],
-                    },
-                };
-                let up = Input {
-                    r#type: INPUT_KEYBOARD,
-                    u: InputUnion {
-                        ki: KeybdInput {
-                            w_vk: VK_RETURN,
-                            w_scan: SCAN_ENTER,
-                            dw_flags: KEYEVENTF_KEYUP,
-                            time: 0,
-                            dw_extra_info: 0,
-                        },
-                        _pad: [0u8; 8],
-                    },
-                };
-                let sent_down = unsafe { SendInput(1, &down, std::mem::size_of::<Input>() as i32) };
-                std::thread::sleep(std::time::Duration::from_millis(80));
-                let sent_up = unsafe { SendInput(1, &up, std::mem::size_of::<Input>() as i32) };
-                pulses += 1;
-                if pulses == 1 || pulses % 5 == 0 {
-                    crate::append_log_line(&format!(
-                        "[boot-skip] SendInput Enter/A confirm pulse #{pulses} (fg_pid={my_pid}, sent={sent_down}/{sent_up})"
-                    ));
-                }
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1500));
         }
     });
 }
