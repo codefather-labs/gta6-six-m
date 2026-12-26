@@ -25,8 +25,15 @@ fn default_true() -> bool {
 
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
+    pub server_id: String,
     pub server_name: String,
     pub bind_addr: String,
+    /// Optional Master Server Directory URL (`SIXM_DIRECTORY_URL`, e.g. `http://127.0.0.1:7799`).
+    pub directory_url: Option<String>,
+    /// Optional public WebSocket URL advertised to the Master Directory (defaults to `ws://<bind_addr>/ws`).
+    pub public_ws_url: Option<String>,
+    /// Optional public HTTP URL advertised to the Master Directory (defaults to `http://<bind_addr>`).
+    pub public_http_url: Option<String>,
     pub max_players: usize,
     pub tick_rate_hz: u16,
     pub spatial_cell_size: f32,
@@ -58,8 +65,12 @@ pub struct ServerConfig {
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
-            server_name: "GTA VI RP Framework Server".into(),
+            server_id: "vice-life-dev".into(),
+            server_name: "Vice Life RP [Official]".into(),
             bind_addr: "127.0.0.1:7777".into(),
+            directory_url: None,
+            public_ws_url: None,
+            public_http_url: None,
             max_players: 64,
             tick_rate_hz: 20,
             spatial_cell_size: 150.0,
@@ -113,8 +124,28 @@ impl ServerConfig {
                     .to_string()
             };
             match key {
+                "server_id" => {
+                    if !val.is_empty() {
+                        self.server_id = val;
+                    }
+                }
                 "server_name" => self.server_name = val,
                 "bind_addr" => self.bind_addr = val,
+                "directory_url" => {
+                    if !val.is_empty() {
+                        self.directory_url = Some(val);
+                    }
+                }
+                "public_ws_url" => {
+                    if !val.is_empty() {
+                        self.public_ws_url = Some(val);
+                    }
+                }
+                "public_http_url" => {
+                    if !val.is_empty() {
+                        self.public_http_url = Some(val);
+                    }
+                }
                 "max_players" => {
                     if let Ok(n) = val.parse::<usize>() {
                         self.max_players = n.clamp(1, 2048);
@@ -202,11 +233,31 @@ impl ServerConfig {
                 cfg.auth_signing_secret = v;
             }
         }
+        if let Ok(v) = std::env::var("SIXM_SERVER_ID") {
+            if !v.trim().is_empty() {
+                cfg.server_id = v;
+            }
+        }
         if let Ok(v) = std::env::var("RP_SERVER_NAME") {
             cfg.server_name = v;
         }
         if let Ok(v) = std::env::var("RP_BIND_ADDR") {
             cfg.bind_addr = v;
+        }
+        if let Ok(v) = std::env::var("SIXM_DIRECTORY_URL") {
+            if !v.trim().is_empty() {
+                cfg.directory_url = Some(v);
+            }
+        }
+        if let Ok(v) = std::env::var("SIXM_PUBLIC_WS_URL") {
+            if !v.trim().is_empty() {
+                cfg.public_ws_url = Some(v);
+            }
+        }
+        if let Ok(v) = std::env::var("SIXM_PUBLIC_HTTP_URL") {
+            if !v.trim().is_empty() {
+                cfg.public_http_url = Some(v);
+            }
         }
         if let Ok(v) = std::env::var("RP_TICK_RATE_HZ") {
             if let Ok(hz) = v.parse::<u16>() {

@@ -3,11 +3,13 @@ resolver = "2"
 members = [
     "crates/sixm-protocol",
     "crates/sixm-server",
+    "crates/sixm-directory",
     "crates/sixm-client-core",
     "crates/sixm-adapter-mock",
     "crates/sixm-adapter-vodka",
     "crates/sixm-launcher",
     "crates/sixm-desktop",
+    "crates/sixm-installer",
 ]
 
 [workspace.package]

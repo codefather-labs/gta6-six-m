@@ -1,6 +1,7 @@
 pub mod backend;
 pub mod interpolation;
 pub mod ipc;
+pub mod nameplates;
 pub mod runtime;
 pub mod voice;
 

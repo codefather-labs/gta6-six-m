@@ -23,4 +23,5 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 sixm-client-core.workspace = true
+sixm-directory = { path = "../sixm-directory" }
 uuid.workspace = true

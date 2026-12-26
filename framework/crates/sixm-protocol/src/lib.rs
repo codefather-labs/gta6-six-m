@@ -948,6 +948,20 @@ pub struct ScoreboardPlayerDto {
     pub ping_ms: u32,
 }
 
+/// 3D-projected floating overhead nameplate for remote players, NPCs, and bots (strictly excludes local player).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectedNameplateDto {
+    pub entity_id: Uuid,
+    pub display_name: String,
+    /// Normalized viewport X in `[0.0, 1.0]` (0 = left, 1 = right).
+    pub screen_x: f32,
+    /// Normalized viewport Y in `[0.0, 1.0]` (0 = top, 1 = bottom).
+    pub screen_y: f32,
+    pub distance_m: f32,
+    pub health: u16,
+    pub is_bot: bool,
+}
+
 /// Local IPC envelope between Rust `sixm-client-core` and the FiveM-style HTML/CSS/TS NUI overlay.
 /// Strictly presentation/UI events — all client gameplay logic stays in Rust.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -995,6 +1009,10 @@ pub enum NuiEnvelope {
         talking: bool,
         mode: String,
         active_speakers: Vec<String>,
+    },
+    /// Rust -> NUI: 3D-projected floating overhead nameplates for remote players/NPCs/bots (excludes local player)
+    Nameplates {
+        entries: Vec<ProjectedNameplateDto>,
     },
     /// NUI -> Rust: player submitted chat/command from overlay
     SubmitChat {

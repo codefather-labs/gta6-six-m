@@ -119,10 +119,20 @@ async fn two_mock_clients_sync_via_server_and_drive_nui_ipc() {
     let mut c1_id = None;
     let mut c2_id = None;
     for _ in 0..30 {
-        if let Some(c) = client1.snapshot().characters.first() {
+        if let Some(c) = client1
+            .snapshot()
+            .characters
+            .iter()
+            .find(|c| c.first_name == "Jason")
+        {
             c1_id = Some(c.id);
         }
-        if let Some(c) = client2.snapshot().characters.first() {
+        if let Some(c) = client2
+            .snapshot()
+            .characters
+            .iter()
+            .find(|c| c.first_name == "Lucia")
+        {
             c2_id = Some(c.id);
         }
         if c1_id.is_some() && c2_id.is_some() {
@@ -146,10 +156,14 @@ async fn two_mock_clients_sync_via_server_and_drive_nui_ipc() {
         })
         .unwrap();
 
-    // 4. Wait until both MockGameBackends have spawned each other as remote entities
+    // 4. Wait until both MockGameBackends have spawned each other (with Lucia Caminos selected on client2)
     let mut synced = false;
     for _ in 0..40 {
-        if backend1.remote_entities().len() == 1 && backend2.remote_entities().len() == 1 {
+        let jason_sees_lucia = backend1
+            .remote_entities()
+            .values()
+            .any(|e| e.display_name == "Lucia Caminos");
+        if jason_sees_lucia && backend2.remote_entities().len() == 1 {
             synced = true;
             break;
         }

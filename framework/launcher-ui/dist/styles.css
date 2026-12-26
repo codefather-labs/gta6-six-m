@@ -398,6 +398,28 @@ body {
   background: #1d2436;
   border: 1px solid #2c3752;
   color: #d6dff5;
+}
+
+.nick-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(7, 10, 18, 0.84);
+  backdrop-filter: blur(6px);
+  display: grid;
+  place-items: center;
+  z-index: 999;
+}
+
+.nick-modal-card {
+  width: 400px;
+  max-width: 92vw;
+  background: #141a29;
+  border: 1px solid #2b3550;
+  border-radius: 16px;
+  padding: 26px 24px;
+  text-align: center;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+}
   font-size: 13px;
   cursor: pointer;
 }

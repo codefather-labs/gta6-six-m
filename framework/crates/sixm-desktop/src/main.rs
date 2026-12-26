@@ -29,8 +29,14 @@ enum WinCmd {
 }
 
 pub fn build_desktop_launcher_config() -> LauncherUiConfig {
+    let persisted = sixm_launcher::load_persisted_launcher_config();
     let game_root = PathBuf::from(
-        std::env::var("RP_GAME_ROOT").unwrap_or_else(|_| r"D:\gta6\Grand Theft Auto VI".into()),
+        std::env::var("RP_GAME_ROOT")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| persisted.as_ref().and_then(|p| p.game_root.clone()))
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| r"D:\gta6\Grand Theft Auto VI".into()),
     );
     let ui_dist_dir = PathBuf::from(
         std::env::var("SIXM_LAUNCHER_UI_DIST").unwrap_or_else(|_| {
@@ -86,7 +92,7 @@ fn apply_win32_click_through(hwnd: isize, click_through: bool) {
 }
 
 #[cfg(windows)]
-fn find_vodka_window_rect() -> Option<(i32, i32, i32, i32)> {
+fn find_vodka_window_rect() -> Option<(i32, i32, i32, i32, bool)> {
     #[repr(C)]
     struct Rect {
         left: i32,
@@ -98,6 +104,7 @@ fn find_vodka_window_rect() -> Option<(i32, i32, i32, i32)> {
         fn FindWindowW(class_name: *const u16, window_name: *const u16) -> isize;
         fn GetWindowRect(hwnd: isize, rect: *mut Rect) -> i32;
         fn IsWindowVisible(hwnd: isize) -> i32;
+        fn GetWindowTextW(hwnd: isize, lp_string: *mut u16, n_max_count: i32) -> i32;
     }
     let class_sdl: Vec<u16> = "SDL_app\0".encode_utf16().collect();
     unsafe {
@@ -105,6 +112,22 @@ fn find_vodka_window_rect() -> Option<(i32, i32, i32, i32)> {
         if hwnd == 0 || IsWindowVisible(hwnd) == 0 {
             return None;
         }
+        let mut buf = [0u16; 256];
+        let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        let title = if len > 0 {
+            String::from_utf16_lossy(&buf[..len as usize])
+        } else {
+            String::new()
+        };
+        // Only activate overlay once GTA VI is actually rendering the 3D world (draws >= 500)
+        // so the topmost WebView2 window never interferes with DirectFlip during boot/loading.
+        let in_3d_world = title
+            .split("draws/frame")
+            .next()
+            .and_then(|lhs| lhs.split_whitespace().last())
+            .and_then(|tok| tok.parse::<u32>().ok())
+            .map(|d| d >= 500)
+            .unwrap_or(false);
         let mut r = Rect {
             left: 0,
             top: 0,
@@ -114,7 +137,7 @@ fn find_vodka_window_rect() -> Option<(i32, i32, i32, i32)> {
         if GetWindowRect(hwnd, &mut r) != 0 {
             let w = (r.right - r.left).max(320);
             let h = (r.bottom - r.top).max(240);
-            return Some((r.left, r.top, w, h));
+            return Some((r.left, r.top, w, h, in_3d_world));
         }
     }
     None
@@ -236,23 +259,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build(&overlay_window)?;
 
     // Background HWND tracker snapping transparent NUI overlay onto running VODKA window
+    // Enabled by default so remote/bot overhead nameplates & chat render over GTA VI (disable via SIXM_ENABLE_OVERLAY=0).
     #[cfg(windows)]
     {
         let tracker_proxy = proxy.clone();
-        let force_overlay = std::env::var("SIXM_ENABLE_OVERLAY").as_deref() == Ok("1");
+        let force_overlay = std::env::var("SIXM_ENABLE_OVERLAY").as_deref() != Ok("0");
         std::thread::spawn(move || {
-            let mut last_rect: Option<(i32, i32, i32, i32)> = None;
+            let mut last_rect: Option<(i32, i32, i32, i32, bool)> = None;
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(500));
-                if let Some((x, y, w, h)) = find_vodka_window_rect() {
-                    if last_rect != Some((x, y, w, h)) {
-                        last_rect = Some((x, y, w, h));
+                if let Some((x, y, w, h, in_3d)) = find_vodka_window_rect() {
+                    let show = force_overlay && in_3d;
+                    if last_rect != Some((x, y, w, h, show)) {
+                        last_rect = Some((x, y, w, h, show));
                         let _ = tracker_proxy.send_event(WinCmd::OverlaySetBounds {
                             x,
                             y,
                             w,
                             h,
-                            visible: force_overlay,
+                            visible: show,
                         });
                     }
                 } else if last_rect.is_some() {
@@ -357,6 +382,10 @@ mod tests {
         let persisted = PersistedLauncherConfig {
             profile_username: "jason_vc".into(),
             quick_connect_url: "ws://192.168.1.50:7777/ws".into(),
+            directory_url: "http://127.0.0.1:7799".into(),
+            player_id: None,
+            nickname_registered: true,
+            game_root: None,
             settings: sixm_launcher::launcher_api::LauncherSettings {
                 runner_variant: "vodka".into(),
                 driver_mode: "direct".into(),

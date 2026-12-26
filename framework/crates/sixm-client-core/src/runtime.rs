@@ -651,6 +651,21 @@ fn apply_server_message<B: GameBackend>(
                 }
             }
             push_hud_state(backend, state, nui_tx);
+            // Project 3D overhead nameplates for remote players, NPCs, and bots (strictly excluding local player Jason)
+            let (local_id, local_tf, remotes): (
+                Option<Uuid>,
+                sixm_protocol::EntityTransform,
+                Vec<RemoteEntityState>,
+            ) = {
+                let st = state.read().unwrap();
+                let lid = st.active_character.as_ref().map(|c| c.id);
+                let ltf = backend.read_local_player().transform;
+                let rems = st.remote_entities.values().cloned().collect();
+                (lid, ltf, rems)
+            };
+            let entries =
+                crate::nameplates::build_remote_nameplates(local_id, &local_tf, None, &remotes, 60.0);
+            let _ = nui_tx.send(NuiEnvelope::Nameplates { entries });
         }
         ServerMessage::CombatHitApplied {
             victim_id,

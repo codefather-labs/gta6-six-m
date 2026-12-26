@@ -1,0 +1,21 @@
+[package]
+name = "sixm-installer"
+version.workspace = true
+edition.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "SixM-Setup"
+path = "src/main.rs"
+
+[dependencies]
+sixm-launcher = { path = "../sixm-launcher" }
+serde.workspace = true
+serde_json.workspace = true
+tao = "0.32"
+wry = "0.50"
+
+[dev-dependencies]
+reqwest.workspace = true
+tokio.workspace = true
+uuid.workspace = true

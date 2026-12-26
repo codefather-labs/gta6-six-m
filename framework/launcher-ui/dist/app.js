@@ -61,7 +61,20 @@ function renderState(st) {
   if (el('home-server-name')) el('home-server-name').textContent = sel ? sel.name : 'Vice Life RP [DEV]';
   if (el('home-server-url')) el('home-server-url').textContent = st.quick_connect_url;
   if (el('home-natives-count')) el('home-natives-count').textContent = String(st.verified_natives_count || 97);
-  if (el('profile-username')) el('profile-username').textContent = st.profile_username || 'codefather-labs';
+  const nick = st.profile_username || '';
+  if (el('profile-username')) el('profile-username').textContent = nick || 'Set Nickname';
+  if (el('profile-avatar')) el('profile-avatar').textContent = (nick ? nick.slice(0, 2) : '6M').toUpperCase();
+  const profileNickInput = el('profile-nickname-input');
+  if (profileNickInput && document.activeElement !== profileNickInput) {
+    profileNickInput.value = nick;
+  }
+  if (el('directory-status-label')) {
+    el('directory-status-label').textContent = `Directory: ${st.directory_url || 'http://127.0.0.1:7799'} · ${st.directory_online ? 'Online' : 'Offline (Local Fallback)'}`;
+  }
+  const modal = el('nickname-modal');
+  if (modal) {
+    modal.style.display = st.nickname_registered ? 'none' : 'grid';
+  }
   if (el('status-runner')) el('status-runner').textContent = `Runner: ${st.runner_status}`;
   if (el('status-adapter')) el('status-adapter').textContent = `Adapter: ${st.adapter_status}`;
   if (el('status-launch')) {
@@ -135,15 +148,35 @@ document.addEventListener('click', async e => {
     });
   } else if (actionId === 'phone.send_sms') {
     await invokeAction('phone.send_sms', {
-      from: 'codefather-labs',
+      from: currentState?.profile_username || 'local_player',
       text: document.getElementById('phone-sms-text')?.value || 'Hello from 6M Launcher!',
     });
   } else if (actionId === 'phone.add_contact') {
     await invokeAction('phone.add_contact', { name: 'Lucia', number: '305-555-0199' });
+  } else if (actionId === 'profile.register_nickname') {
+    const nick = document.getElementById('profile-nickname-input')?.value?.trim() || '';
+    await invokeAction('profile.register_nickname', { nickname: nick });
   } else if (actionId === 'hero.play') {
+    if (!currentState?.nickname_registered) {
+      const modal = document.getElementById('nickname-modal');
+      if (modal) modal.style.display = 'grid';
+      return;
+    }
     await invokeAction('hero.play', { dry_run: false });
   } else {
     await invokeAction(actionId, {});
+  }
+});
+
+document.getElementById('btn-modal-register-nick')?.addEventListener('click', async () => {
+  const input = document.getElementById('modal-nickname-input');
+  const errEl = document.getElementById('modal-nickname-err');
+  const nick = input?.value?.trim() || '';
+  const res = await invokeAction('profile.register_nickname', { nickname: nick });
+  if (!res.ok && errEl) {
+    errEl.textContent = res.message || 'Invalid nickname';
+  } else if (errEl) {
+    errEl.textContent = '';
   }
 });
 

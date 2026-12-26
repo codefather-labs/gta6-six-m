@@ -4096,10 +4096,14 @@ pub struct RunningServer {
     pub server_task: JoinHandle<()>,
     pub tick_task: JoinHandle<()>,
     pub anticheat_task: Option<JoinHandle<()>>,
+    pub directory_heartbeat_task: Option<JoinHandle<()>>,
 }
 
 impl RunningServer {
     pub fn shutdown(self) {
+        if let Some(hb) = self.directory_heartbeat_task {
+            hb.abort();
+        }
         if let Some(ac) = self.anticheat_task {
             ac.abort();
         }
@@ -4174,11 +4178,50 @@ pub async fn spawn_server<S: StoragePort + 'static>(
         let _ = axum::serve(listener, app).await;
     });
 
+    // Optional background Master Server Directory heartbeat (non-blocking, zero tick impact).
+    let directory_heartbeat_task = state.config.directory_url.clone().map(|dir_base| {
+        let hb_state = state.clone();
+        let ws_url = state
+            .config
+            .public_ws_url
+            .clone()
+            .unwrap_or_else(|| format!("ws://{addr}/ws"));
+        let http_url = state
+            .config
+            .public_http_url
+            .clone()
+            .unwrap_or_else(|| format!("http://{addr}"));
+        let endpoint = format!("{}/api/servers/heartbeat", dir_base.trim_end_matches('/'));
+        tokio::spawn(async move {
+            let client = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(3))
+                .build()
+                .unwrap_or_default();
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(10));
+            loop {
+                ticker.tick().await;
+                let players = hb_state.sessions.read().unwrap().len() as u32;
+                let payload = serde_json::json!({
+                    "id": hb_state.config.server_id,
+                    "name": hb_state.config.server_name,
+                    "ws_url": ws_url,
+                    "http_url": http_url,
+                    "tags": ["RP", "6M-v1", "ViceCity"],
+                    "players": players,
+                    "max_players": hb_state.config.max_players as u32,
+                    "gamemode": "freeroam-rp",
+                });
+                let _ = client.post(&endpoint).json(&payload).send().await;
+            }
+        })
+    });
+
     Ok(RunningServer {
         addr,
         server_task,
         tick_task,
         anticheat_task,
+        directory_heartbeat_task,
     })
 }
 

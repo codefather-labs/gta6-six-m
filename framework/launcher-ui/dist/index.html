@@ -53,9 +53,9 @@
         </nav>
 
         <button class="profile-pill" data-action-id="nav.profile">
-          <div class="avatar-circle">CL</div>
+          <div class="avatar-circle" id="profile-avatar">6M</div>
           <div class="profile-meta">
-            <div class="profile-name" id="profile-username">codefather-labs</div>
+            <div class="profile-name" id="profile-username">Set Nickname</div>
             <div class="profile-status"><span class="dot-green"></span> Online</div>
           </div>
         </button>
@@ -136,7 +136,7 @@
             <div class="card-header-row">
               <div>
                 <h2 class="card-title">SERVER BROWSER</h2>
-                <p class="card-subtitle">Browse active public and community servers</p>
+                <p class="card-subtitle" id="directory-status-label">Directory: http://127.0.0.1:7799 · Connecting...</p>
               </div>
               <div class="browser-tools">
                 <input id="server-search" class="search-input" placeholder="Search servers or tags..." />
@@ -265,7 +265,13 @@
               <h2 class="card-title">PLAYER PROFILE &amp; ASSETS</h2>
               <p class="card-subtitle">Read-only player ownership synced from server</p>
               <div class="kv-grid" id="profile-assets-box">
-                <div class="kv-item"><span>Username</span><strong>codefather-labs</strong></div>
+                <div class="kv-item">
+                  <span>Nickname</span>
+                  <div class="phone-form" style="margin-top:6px;">
+                    <input id="profile-nickname-input" class="search-input" placeholder="Choose nickname (3-24 chars)" />
+                    <button class="btn-outline" id="btn-register-nickname" data-action-id="profile.register_nickname">Save Nickname</button>
+                  </div>
+                </div>
                 <div class="kv-item"><span>Owned Assets</span><strong id="profile-assets-summary">Loading...</strong></div>
               </div>
             </div>
@@ -282,6 +288,18 @@
           </div>
         </section>
       </main>
+    </div>
+
+    <!-- First-Run Nickname Registration Modal -->
+    <div class="nick-modal-backdrop" id="nickname-modal" style="display:none;">
+      <div class="nick-modal-card">
+        <div class="logo-6m" style="font-size:34px;margin-bottom:8px;">6M</div>
+        <h2 class="card-title">CHOOSE YOUR PLAYER NICKNAME</h2>
+        <p class="card-subtitle" style="margin-bottom:14px;">Your nickname identifies you in Vice City servers and above your character for other players.</p>
+        <input id="modal-nickname-input" class="search-input" style="width:100%;margin-bottom:10px;" placeholder="e.g. Jason_VC (3-24 chars)" maxlength="24" />
+        <div id="modal-nickname-err" style="color:#ff6b81;font-size:12px;min-height:18px;margin-bottom:10px;"></div>
+        <button class="btn-play" id="btn-modal-register-nick" style="width:100%;">Register Nickname &amp; Continue</button>
+      </div>
     </div>
 
     <!-- Bottom Status Bar -->

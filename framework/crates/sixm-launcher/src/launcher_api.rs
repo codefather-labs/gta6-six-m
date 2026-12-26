@@ -39,10 +39,25 @@ pub fn persisted_launcher_config_path() -> PathBuf {
         })
 }
 
+fn default_directory_url() -> String {
+    std::env::var("SIXM_DIRECTORY_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "http://127.0.0.1:7799".into())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersistedLauncherConfig {
     pub profile_username: String,
     pub quick_connect_url: String,
+    #[serde(default = "default_directory_url")]
+    pub directory_url: String,
+    #[serde(default)]
+    pub player_id: Option<String>,
+    #[serde(default)]
+    pub nickname_registered: bool,
+    #[serde(default)]
+    pub game_root: Option<String>,
     pub settings: LauncherSettings,
 }
 
@@ -143,11 +158,15 @@ pub struct LauncherUiState {
     pub active_tab: String,
     pub selected_server_id: String,
     pub quick_connect_url: String,
+    pub directory_url: String,
+    pub directory_online: bool,
     pub runner_status: String,
     pub adapter_status: String,
     pub adapter_sha256: Option<String>,
     pub verified_natives_count: usize,
     pub profile_username: String,
+    pub player_id: Option<String>,
+    pub nickname_registered: bool,
     pub profile_online: bool,
     pub settings: LauncherSettings,
     pub servers: Vec<ServerBrowserEntry>,
@@ -197,6 +216,7 @@ pub fn launcher_button_manifest() -> Vec<LauncherButtonSpec> {
         LauncherButtonSpec { id: "settings.save", label: "Save Settings", tab: "settings", description: "Persist runner variant, driver mode, and auto-start preferences", params_schema: serde_json::json!({"runner_variant": "vodka|vodka_rdna", "driver_mode": "auto|direct|vise|fallback", "direct_launch_autostart": "bool"}) },
         LauncherButtonSpec { id: "phone.add_contact", label: "Add Phone Contact", tab: "profile", description: "Add a contact to the player's SIXM phone via public /api/phone/contacts", params_schema: serde_json::json!({"name": "string", "number": "string"}) },
         LauncherButtonSpec { id: "phone.send_sms", label: "Send Phone SMS", tab: "profile", description: "Send a player SMS via public /api/phone/sms", params_schema: serde_json::json!({"from": "string", "text": "string"}) },
+        LauncherButtonSpec { id: "profile.register_nickname", label: "Register Nickname", tab: "profile", description: "Register and persist player nickname with the Master Server Directory", params_schema: serde_json::json!({"nickname": "string"}) },
     ]
 }
 
@@ -209,8 +229,13 @@ impl LauncherRuntimeState {
             "VODKA Not Detected".to_string()
         };
 
+        let local_appdata = std::env::var("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| std::env::temp_dir());
         let asi_candidates = [
             config.game_root.join("framework/target/release/sixm_adapter_vodka.dll"),
+            local_appdata.join("SixM/adapter/sixm_adapter_vodka.asi"),
+            local_appdata.join("LeonidaRP/staging/mods/sixm_adapter_vodka.asi"),
             config.game_root.join("VodkaLauncher/mods/sixm_adapter_vodka.asi"),
         ];
         let mut adapter_sha256 = None;
@@ -226,73 +251,72 @@ impl LauncherRuntimeState {
             "sixm_adapter_vodka.asi Not Built".to_string()
         };
 
-        let servers = vec![
-            ServerBrowserEntry {
-                id: "vice-life-dev".into(),
-                name: "Vice Life RP [DEV]".into(),
-                tags: vec!["RP".into(), "Voice".into(), "6M-v1".into()],
-                players: 1,
-                max_players: 128,
-                ping_ms: 12,
-                ws_url: config.default_server_ws_url.clone(),
-                http_url: config.default_server_http_url.clone(),
-                online: true,
-            },
-            ServerBrowserEntry {
-                id: "leonida-state-rp".into(),
-                name: "Leonida State Roleplay".into(),
-                tags: vec!["RP".into(), "Voice".into(), "6M-v1".into()],
-                players: 64,
-                max_players: 128,
-                ping_ms: 28,
-                ws_url: "ws://127.0.0.1:7777/ws".into(),
-                http_url: config.default_server_http_url.clone(),
-                online: true,
-            },
-            ServerBrowserEntry {
-                id: "sixm-sandbox-bots".into(),
-                name: "6M Official Sandbox + Bots".into(),
-                tags: vec!["RP".into(), "6M-v1".into()],
-                players: 18,
-                max_players: 64,
-                ping_ms: 19,
-                ws_url: config.default_server_ws_url.clone(),
-                http_url: config.default_server_http_url.clone(),
-                online: true,
-            },
-            ServerBrowserEntry {
-                id: "vice-beach-drift".into(),
-                name: "Vice Beach Drift & RP".into(),
-                tags: vec!["RP".into(), "6M-v1".into()],
-                players: 92,
-                max_players: 128,
-                ping_ms: 34,
-                ws_url: config.default_server_ws_url.clone(),
-                http_url: config.default_server_http_url.clone(),
-                online: true,
-            },
-        ];
+        let persisted = load_persisted_launcher_config();
+        let directory_url = std::env::var("SIXM_DIRECTORY_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| persisted.as_ref().map(|p| p.directory_url.clone()))
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "http://127.0.0.1:7799".into());
 
-        let state = LauncherUiState {
-            active_tab: "servers".into(),
-            selected_server_id: "vice-life-dev".into(),
-            quick_connect_url: config
-                .default_server_ws_url
-                .trim_end_matches("/ws")
-                .to_string(),
-            runner_status,
-            adapter_status,
-            adapter_sha256,
-            verified_natives_count: 97,
-            profile_username: "codefather-labs".into(),
-            profile_online: true,
-            settings: LauncherSettings {
+        let profile_username = persisted
+            .as_ref()
+            .map(|p| p.profile_username.clone())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_default();
+        let player_id = persisted.as_ref().and_then(|p| p.player_id.clone());
+        let nickname_registered = persisted
+            .as_ref()
+            .map(|p| p.nickname_registered && !p.profile_username.trim().is_empty())
+            .unwrap_or(false);
+
+        let servers = vec![ServerBrowserEntry {
+            id: "vice-life-dev".into(),
+            name: "Vice Life RP [Official]".into(),
+            tags: vec!["RP".into(), "6M-v1".into(), "ViceCity".into()],
+            players: 0,
+            max_players: 64,
+            ping_ms: 1,
+            ws_url: config.default_server_ws_url.clone(),
+            http_url: config.default_server_http_url.clone(),
+            online: false,
+        }];
+
+        let default_settings = persisted
+            .as_ref()
+            .map(|p| p.settings.clone())
+            .unwrap_or_else(|| LauncherSettings {
                 runner_variant: "vodka".into(),
                 driver_mode: "auto".into(),
                 direct_launch_autostart: true,
                 freeroam_mode: "multiplayer_freeroam".into(),
                 server_ws_url: config.default_server_ws_url.clone(),
-            },
+            });
+
+        let state = LauncherUiState {
+            active_tab: "servers".into(),
+            selected_server_id: "vice-life-dev".into(),
+            quick_connect_url: persisted
+                .as_ref()
+                .map(|p| p.quick_connect_url.clone())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| {
+                    config
+                        .default_server_ws_url
+                        .trim_end_matches("/ws")
+                        .to_string()
+                }),
+            directory_url,
+            directory_online: false,
+            runner_status,
+            adapter_status,
+            adapter_sha256,
+            verified_natives_count: 97,
+            profile_username,
+            player_id,
+            nickname_registered,
+            profile_online: true,
+            settings: default_settings,
             servers,
             last_toast: None,
             action_history: Vec::new(),
@@ -389,6 +413,82 @@ impl LauncherRuntimeState {
                 }
             }
             "server.refresh" => {
+                let dir_url = self.ui_state.read().unwrap().directory_url.clone();
+                let mut dir_online = false;
+                if let Ok(resp) = self
+                    .http
+                    .get(format!("{}/api/servers", dir_url.trim_end_matches('/')))
+                    .timeout(std::time::Duration::from_millis(1500))
+                    .send()
+                    .await
+                {
+                    if resp.status().is_success() {
+                        dir_online = true;
+                        if let Ok(body) = resp.json::<Value>().await {
+                            if let Some(arr) = body.get("servers").and_then(|v| v.as_array()) {
+                                let mut fetched: Vec<ServerBrowserEntry> = Vec::new();
+                                for item in arr {
+                                    let id = item.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                    let ws_url = item.get("ws_url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                    if id.is_empty() || ws_url.is_empty() {
+                                        continue;
+                                    }
+                                    let http_url = item
+                                        .get("http_url")
+                                        .and_then(|v| v.as_str())
+                                        .map(String::from)
+                                        .unwrap_or_else(|| {
+                                            ws_url
+                                                .replace("ws://", "http://")
+                                                .replace("wss://", "https://")
+                                                .trim_end_matches("/ws")
+                                                .to_string()
+                                        });
+                                    let name = item
+                                        .get("name")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or(&id)
+                                        .to_string();
+                                    let tags = item
+                                        .get("tags")
+                                        .and_then(|v| v.as_array())
+                                        .map(|t| {
+                                            t.iter()
+                                                .filter_map(|x| x.as_str().map(String::from))
+                                                .collect()
+                                        })
+                                        .unwrap_or_default();
+                                    let players = item.get("players").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                                    let max_players = item.get("max_players").and_then(|v| v.as_u64()).unwrap_or(64) as u32;
+                                    fetched.push(ServerBrowserEntry {
+                                        id,
+                                        name,
+                                        tags,
+                                        players,
+                                        max_players,
+                                        ping_ms: 1,
+                                        ws_url,
+                                        http_url,
+                                        online: true,
+                                    });
+                                }
+                                if !fetched.is_empty() {
+                                    let mut st = self.ui_state.write().unwrap();
+                                    st.servers = fetched;
+                                    if !st.servers.iter().any(|s| s.id == st.selected_server_id) {
+                                        if let Some(first) = st.servers.first().cloned() {
+                                            st.selected_server_id = first.id;
+                                            st.quick_connect_url = first.ws_url.trim_end_matches("/ws").to_string();
+                                            st.settings.server_ws_url = first.ws_url;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                self.ui_state.write().unwrap().directory_online = dir_online;
+
                 let server_targets: Vec<(String, String)> = {
                     let st = self.ui_state.read().unwrap();
                     st.servers
@@ -445,11 +545,118 @@ impl LauncherRuntimeState {
                 (
                     true,
                     format!(
-                        "Server browser refreshed concurrently ({online_count}/{} online)",
+                        "Directory {} · {online_count}/{} servers online",
+                        if dir_online { "connected" } else { "offline (local fallback)" },
                         results.len()
                     ),
-                    serde_json::json!({ "probed": results.len(), "online_count": online_count }),
+                    serde_json::json!({
+                        "directory_online": dir_online,
+                        "probed": results.len(),
+                        "online_count": online_count
+                    }),
                 )
+            }
+            "profile.register_nickname" => {
+                let raw_nick = req
+                    .params
+                    .get("nickname")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if raw_nick.len() < 3 || raw_nick.len() > 24 || !raw_nick.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')) {
+                    (
+                        false,
+                        "Nickname must be 3-24 characters (letters, digits, _, -, .)".into(),
+                        Value::Null,
+                    )
+                } else {
+                    let (dir_url, existing_pid) = {
+                        let st = self.ui_state.read().unwrap();
+                        (st.directory_url.clone(), st.player_id.clone())
+                    };
+                    let mut payload = serde_json::json!({ "nickname": raw_nick });
+                    if let Some(pid) = existing_pid.as_deref() {
+                        payload["client_id"] = serde_json::json!(pid);
+                    }
+                    let dir_resp = self
+                        .http
+                        .post(format!("{}/api/players/register-nickname", dir_url.trim_end_matches('/')))
+                        .json(&payload)
+                        .timeout(std::time::Duration::from_millis(2000))
+                        .send()
+                        .await;
+                    match dir_resp {
+                        Ok(r) if r.status().is_success() => {
+                            let body = r.json::<Value>().await.unwrap_or_default();
+                            let nick = body
+                                .get("nickname")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or(&raw_nick)
+                                .to_string();
+                            let pid = body
+                                .get("player_id")
+                                .and_then(|v| v.as_str())
+                                .map(String::from);
+                            let persisted = {
+                                let mut st = self.ui_state.write().unwrap();
+                                st.profile_username = nick.clone();
+                                st.player_id = pid.clone();
+                                st.nickname_registered = true;
+                                st.directory_online = true;
+                                PersistedLauncherConfig {
+                                    profile_username: st.profile_username.clone(),
+                                    quick_connect_url: st.quick_connect_url.clone(),
+                                    directory_url: st.directory_url.clone(),
+                                    player_id: st.player_id.clone(),
+                                    nickname_registered: true,
+                                    game_root: Some(self.config.game_root.to_string_lossy().into_owned()),
+                                    settings: st.settings.clone(),
+                                }
+                            };
+                            let _ = save_persisted_launcher_config(&persisted);
+                            (
+                                true,
+                                format!("Nickname '{nick}' registered with Master Directory"),
+                                serde_json::json!({ "nickname": nick, "player_id": pid, "directory_synced": true }),
+                            )
+                        }
+                        Ok(r) => {
+                            let status = r.status();
+                            let body = r.json::<Value>().await.unwrap_or_default();
+                            let err = body
+                                .get("error")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("Nickname registration rejected")
+                                .to_string();
+                            (false, format!("Directory ({status}): {err}"), Value::Null)
+                        }
+                        Err(_) => {
+                            // Offline fallback: save locally so user is never blocked
+                            let persisted = {
+                                let mut st = self.ui_state.write().unwrap();
+                                st.profile_username = raw_nick.clone();
+                                st.nickname_registered = true;
+                                st.directory_online = false;
+                                PersistedLauncherConfig {
+                                    profile_username: st.profile_username.clone(),
+                                    quick_connect_url: st.quick_connect_url.clone(),
+                                    directory_url: st.directory_url.clone(),
+                                    player_id: st.player_id.clone(),
+                                    nickname_registered: true,
+                                    game_root: Some(self.config.game_root.to_string_lossy().into_owned()),
+                                    settings: st.settings.clone(),
+                                }
+                            };
+                            let _ = save_persisted_launcher_config(&persisted);
+                            (
+                                true,
+                                format!("Nickname '{raw_nick}' saved locally (directory offline)"),
+                                serde_json::json!({ "nickname": raw_nick, "directory_synced": false }),
+                            )
+                        }
+                    }
+                }
             }
             "freeroam.set_mode" => {
                 let mode = req
@@ -516,6 +723,10 @@ impl LauncherRuntimeState {
                 let persisted = PersistedLauncherConfig {
                     profile_username: st.profile_username.clone(),
                     quick_connect_url: st.quick_connect_url.clone(),
+                    directory_url: st.directory_url.clone(),
+                    player_id: st.player_id.clone(),
+                    nickname_registered: st.nickname_registered,
+                    game_root: Some(self.config.game_root.to_string_lossy().into_owned()),
                     settings: saved.clone(),
                 };
                 drop(st);
@@ -592,12 +803,17 @@ impl LauncherRuntimeState {
                                 "127.0.0.1:7780",
                                 nui_token.as_deref(),
                             );
-                            // Live launch: stage ASI (best-effort if not locked) and click PLAY in open VODKA Launcher via UIA
-                            let dll_src = self
-                                .config
-                                .game_root
-                                .join("framework/target/release/sixm_adapter_vodka.dll");
-                            if dll_src.exists() {
+                            // Live launch: stage ASI from installed bundle or dev target (best-effort if not locked)
+                            let local_appdata = std::env::var("LOCALAPPDATA")
+                                .map(PathBuf::from)
+                                .unwrap_or_else(|_| std::env::temp_dir());
+                            let asi_sources = [
+                                self.config
+                                    .game_root
+                                    .join("framework/target/release/sixm_adapter_vodka.dll"),
+                                local_appdata.join("SixM/adapter/sixm_adapter_vodka.asi"),
+                            ];
+                            if let Some(dll_src) = asi_sources.into_iter().find(|p| p.exists()) {
                                 let _ = stage_asi_adapter(&dll_src, &staging_dir);
                                 let _ = std::fs::copy(
                                     &dll_src,
@@ -613,10 +829,17 @@ impl LauncherRuntimeState {
                                 .parent()
                                 .map(PathBuf::from)
                                 .unwrap_or_else(|| self.config.game_root.join("VodkaLauncher"));
+                            let log_path = staging_dir.join("vodka_last_run.log");
                             let mut cmd = std::process::Command::new(&plan.executable);
                             cmd.current_dir(&runner_dir)
                                 .args(&plan.args)
                                 .envs(&plan.env);
+                            if let Ok(f) = std::fs::File::create(&log_path) {
+                                if let Ok(f2) = f.try_clone() {
+                                    cmd.stdout(std::process::Stdio::from(f))
+                                        .stderr(std::process::Stdio::from(f2));
+                                }
+                            }
                             match cmd.spawn() {
                                 Ok(child) => {
                                     let pid = child.id();
@@ -934,6 +1157,16 @@ pub async fn spawn_launcher_ui_server(
     let listener = TcpListener::bind(&config.bind_addr).await?;
     let addr = listener.local_addr()?;
     let st = LauncherRuntimeState::new(config);
+    // Perform initial non-blocking sync with Master Server Directory so live servers appear immediately
+    let bg_state = st.clone();
+    tokio::spawn(async move {
+        let _ = bg_state
+            .execute_action(LauncherActionRequest {
+                action_id: "server.refresh".into(),
+                params: Value::Null,
+            })
+            .await;
+    });
     let app = build_launcher_router(st);
     info!(%addr, "SIXM Client Launcher UI & Automation API listening");
     let task = tokio::spawn(async move {

@@ -4,6 +4,7 @@ import type {
   InventoryDto,
   KillFeedEntry,
   NuiEnvelope,
+  ProjectedNameplateDto,
   ScoreboardPlayerDto,
 } from "./protocol";
 
@@ -20,6 +21,7 @@ export interface NuiViewState {
   scoreboard: ScoreboardPlayerDto[];
   scoreboardOpen: boolean;
   resourceFrames: Record<string, string>;
+  nameplates: ProjectedNameplateDto[];
   voiceTalking: boolean;
   voiceMode: string;
   voiceSpeakers: string[];
@@ -42,6 +44,7 @@ export function initialNuiState(): NuiViewState {
     scoreboard: [],
     scoreboardOpen: false,
     resourceFrames: {},
+    nameplates: [],
     voiceTalking: false,
     voiceMode: "Normal",
     voiceSpeakers: [],
@@ -121,6 +124,12 @@ export function reduceNuiState(state: NuiViewState, msg: NuiEnvelope): NuiViewSt
         voiceTalking: msg.talking,
         voiceMode: msg.mode,
         voiceSpeakers: msg.active_speakers,
+        ipcLog: nextLog,
+      };
+    case "nameplates":
+      return {
+        ...state,
+        nameplates: msg.entries,
         ipcLog: nextLog,
       };
     default:

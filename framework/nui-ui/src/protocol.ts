@@ -65,6 +65,16 @@ export interface ScoreboardPlayerDto {
   ping_ms: number;
 }
 
+export interface ProjectedNameplateDto {
+  entity_id: string;
+  display_name: string;
+  screen_x: number;
+  screen_y: number;
+  distance_m: number;
+  health: number;
+  is_bot: boolean;
+}
+
 export type NuiEnvelope =
   | {
       kind: "hud_state";
@@ -82,6 +92,7 @@ export type NuiEnvelope =
   | { kind: "scoreboard"; players: ScoreboardPlayerDto[] }
   | { kind: "mount_resource_frame"; resource: string; url: string }
   | { kind: "voice_state"; talking: boolean; mode: string; active_speakers: string[] }
+  | { kind: "nameplates"; entries: ProjectedNameplateDto[] }
   | { kind: "submit_chat"; text: string }
   | { kind: "request_select_character"; character_id: string }
   | { kind: "request_create_character"; first_name: string; last_name: string }

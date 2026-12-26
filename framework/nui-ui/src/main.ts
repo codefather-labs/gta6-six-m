@@ -34,6 +34,7 @@ function mountShell(): void {
 
   root.innerHTML = `
     <div class="nui-layer">
+      <div id="nameplates-layer" class="nameplates-layer" aria-label="Remote Overhead Nameplates" style="position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:20;"></div>
       <section class="panel chat-panel" aria-label="RP Chat">
         <header class="panel-header">
           <span>LEONIDA RP CHAT</span>
@@ -180,6 +181,25 @@ function patchDom(): void {
             k.headshot ? "⌖" : "☠"
           } <strong>${escapeHtml(k.victim_name)}</strong></div>`
       )
+      .join("");
+  }
+
+  const npLayer = document.getElementById("nameplates-layer");
+  if (npLayer) {
+    npLayer.innerHTML = state.nameplates
+      .map((np) => {
+        const left = (np.screen_x * 100).toFixed(2);
+        const top = (np.screen_y * 100).toFixed(2);
+        const scale = Math.max(0.72, Math.min(1.08, 1.1 - np.distance_m * 0.008)).toFixed(2);
+        const hp = Math.max(0, Math.min(100, np.health));
+        const badge = np.is_bot
+          ? `<span style="margin-left:5px;padding:1px 5px;border-radius:4px;font-size:10px;background:rgba(34,227,255,0.22);color:#22e3ff;border:1px solid rgba(34,227,255,0.5);">BOT</span>`
+          : "";
+        return `<div class="nameplate-tag" style="position:absolute;left:${left}%;top:${top}%;transform:translate(-50%,-100%) scale(${scale});background:rgba(11,14,22,0.78);border:1px solid rgba(255,255,255,0.18);border-radius:6px;padding:3px 8px;color:#f4f7ff;font:600 12px/1.2 'Segoe UI',sans-serif;white-space:nowrap;box-shadow:0 4px 12px rgba(0,0,0,0.45);">
+          <div>${escapeHtml(np.display_name)}${badge} <span style="opacity:0.65;font-size:10px;">${np.distance_m.toFixed(0)}m</span></div>
+          <div style="height:3px;background:rgba(255,255,255,0.16);border-radius:2px;margin-top:3px;overflow:hidden;"><div style="height:100%;width:${hp}%;background:linear-gradient(90deg,#22e3ff,#ff3bb5);"></div></div>
+        </div>`;
+      })
       .join("");
   }
 
