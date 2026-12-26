@@ -487,7 +487,13 @@ pub fn spawn_boot_stage_watchdog(image_base: usize) {
             let boot_done_written = false;
 
             loop {
-                std::thread::sleep(Duration::from_millis(500));
+                let cur_init_state_pre = read_u32_safe(image_base + GAME_INIT_STATE_RVA);
+                let sleep_ms = if cur_init_state_pre == Some(3) || cur_init_state_pre == Some(1) {
+                    50
+                } else {
+                    500
+                };
+                std::thread::sleep(Duration::from_millis(sleep_ms));
                 let elapsed_s = started.elapsed().as_secs();
 
                 let mut fw = FindWin { pid: my_pid, hwnd: 0 };
@@ -510,20 +516,20 @@ pub fn spawn_boot_stage_watchdog(image_base: usize) {
                 let cur_init_state = read_u32_safe(image_base + GAME_INIT_STATE_RVA);
 
                 // Stage A (`CGame::Init` state 3 — Xbox Profile Sign-In / `XUserAddAsync` + GameInput pad bind):
-                // We must let `state 3` run `XUserAddAsync` so VODKA mounts the user's Xbox save container
-                // (`7952987A`) and binds controller 0 (avoiding both New Game prologue and "CONTROLLER DISCONNECTED").
-                // Send 1 clean `VK_RETURN` (mapped to Xbox `A` in `bindings.ini`) as soon as `init_state == 3`
-                // renders (`draws >= 10`, matching both 12 controller & 20 KBM draws/frame).
+                // Fire immediately upon entering `state 3` (while screen is still black at `draws <= 3`)
+                // so the Press-X / Continue screen NEVER visibly renders for the user, while still letting
+                // `XUserAddAsync` mount the user's Xbox save container (`7952987A`) and bind controller 0.
+                // Stops the exact instant `cur_init_state != Some(3)` so no extra keypress leaks into loading.
                 if bypass_mode == BootBypassMode::NativeParam
                     && cur_init_state == Some(3)
                     && fw.hwnd != 0
-                    && draws.unwrap_or(0) >= 10
                     && !bss_signin_written
                 {
                     state3_ticks += 1;
-                    // Wait 2.5s stability on state 3 (`draws >= 10`), then send EXACTLY ONE pulse
-                    // (never double-tap `Enter` into the loading transition, which stalls at 1 draw/frame!).
-                    if state3_ticks >= 5 {
+                    // First pulse after 100ms (2 ticks @ 50ms); if still in state 3, retry every 300ms (6 ticks) up to 12 pulses
+                    let should_pulse = (pulses == 0 && state3_ticks >= 2)
+                        || (pulses > 0 && pulses < 12 && state3_ticks >= 6);
+                    if should_pulse {
                         const INPUT_KEYBOARD: u32 = 1;
                         const KEYEVENTF_KEYUP: u32 = 0x0002;
                         const VK_RETURN: u16 = 0x0D;
@@ -555,55 +561,60 @@ pub fn spawn_boot_stage_watchdog(image_base: usize) {
                                 if tgt_tid != 0 && tgt_tid != cur_tid {
                                     AttachThreadInput(cur_tid, tgt_tid, 0);
                                 }
-                                std::thread::sleep(Duration::from_millis(180));
+                                std::thread::sleep(Duration::from_millis(60));
                             }
                         }
-                        let down = Input {
-                            r#type: INPUT_KEYBOARD,
-                            u: InputUnion {
-                                ki: KeybdInput {
-                                    w_vk: VK_RETURN,
-                                    w_scan: SCAN_ENTER,
-                                    dw_flags: 0,
-                                    time: 0,
-                                    dw_extra_info: 0,
+                        // Re-check `g_GameInitState` right before pressing so we never leak a key past state 3
+                        if read_u32_safe(image_base + GAME_INIT_STATE_RVA) == Some(3) {
+                            let down = Input {
+                                r#type: INPUT_KEYBOARD,
+                                u: InputUnion {
+                                    ki: KeybdInput {
+                                        w_vk: VK_RETURN,
+                                        w_scan: SCAN_ENTER,
+                                        dw_flags: 0,
+                                        time: 0,
+                                        dw_extra_info: 0,
+                                    },
+                                    _pad: [0u8; 8],
                                 },
-                                _pad: [0u8; 8],
-                            },
-                        };
-                        let up = Input {
-                            r#type: INPUT_KEYBOARD,
-                            u: InputUnion {
-                                ki: KeybdInput {
-                                    w_vk: VK_RETURN,
-                                    w_scan: SCAN_ENTER,
-                                    dw_flags: KEYEVENTF_KEYUP,
-                                    time: 0,
-                                    dw_extra_info: 0,
+                            };
+                            let up = Input {
+                                r#type: INPUT_KEYBOARD,
+                                u: InputUnion {
+                                    ki: KeybdInput {
+                                        w_vk: VK_RETURN,
+                                        w_scan: SCAN_ENTER,
+                                        dw_flags: KEYEVENTF_KEYUP,
+                                        time: 0,
+                                        dw_extra_info: 0,
+                                    },
+                                    _pad: [0u8; 8],
                                 },
-                                _pad: [0u8; 8],
-                            },
-                        };
-                        let sd = unsafe { SendInput(1, &down, std::mem::size_of::<Input>() as i32) };
-                        std::thread::sleep(Duration::from_millis(90));
-                        let su = unsafe { SendInput(1, &up, std::mem::size_of::<Input>() as i32) };
-                        pulses += 1;
-                        state3_ticks = 0;
-                        bss_signin_written = true;
-                        emit(
-                            "sixm-boot-stage",
-                            json!({
-                                "event": "state3_xuser_confirm_sent",
-                                "pid": my_pid,
-                                "elapsed_s": elapsed_s,
-                                "pulse": pulses,
-                                "sent": format!("{sd}/{su}"),
-                                "draws": draws,
-                            })
-                            .to_string(),
-                        );
+                            };
+                            let sd = unsafe { SendInput(1, &down, std::mem::size_of::<Input>() as i32) };
+                            std::thread::sleep(Duration::from_millis(50));
+                            let su = unsafe { SendInput(1, &up, std::mem::size_of::<Input>() as i32) };
+                            pulses += 1;
+                            state3_ticks = 0;
+                            emit(
+                                "sixm-boot-stage",
+                                json!({
+                                    "event": "state3_xuser_confirm_sent",
+                                    "pid": my_pid,
+                                    "elapsed_s": elapsed_s,
+                                    "pulse": pulses,
+                                    "sent": format!("{sd}/{su}"),
+                                    "draws": draws,
+                                })
+                                .to_string(),
+                            );
+                        }
                     }
                 } else {
+                    if cur_init_state != Some(3) && pulses > 0 {
+                        bss_signin_written = true;
+                    }
                     state3_ticks = 0;
                 }
 
