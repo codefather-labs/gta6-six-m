@@ -2242,66 +2242,98 @@ unsafe extern "C" fn sixm_script_tick_detour(script_thread: *mut c_void) {
     IN_SIXM_TICK.with(|c| c.set(false));
 }
 
-/// Binary-verified RAGE 9 1.0.2.1 `CGame::LaunchBootFlow` (`RVA 0x021B8DF0`):
-/// At `0x021B8E60`: `mov edx, 0xBAAB6434 (joaat("BOOT_FLOW")); xor r8d, r8d; mov r9, rdi; mov [rsp+0x20], 0`
-/// At `0x021B8E70`: `E8 2B 0A 15 00` (`call LaunchUiApp(uiAppMgr, "BOOT_FLOW", ...)`).
-/// Patching those 5 bytes to NOPs skips the IIS ("Press X / A to Continue") boot screen cleanly:
-/// `WaitForBootFlow` (`0x021B7530`) immediately sees `IsUiAppActive("BOOT_FLOW") == false` and
-/// advances straight to state `0x10` (loading sliders -> Vice City) with zero manual button press!
+/// Binary-verified RAGE 9 1.0.2.1 `BOOT_FLOW` (`joaat("BOOT_FLOW") == 0xBAAB6434`) live auto-confirm:
+/// - `0x02340188` & `0x02345DA8` write `g_bIsBootFlowActive` (`image_base + 0x074FB480`) = `IsUiAppActive("BOOT_FLOW")`.
+/// - Unlike NOPing `CGame::LaunchBootFlow` (which skips Xbox profile sign-in and stalls `WaitForBootFlow`),
+///   letting `BOOT_FLOW` run while auto-confirming the IIS ("Press X / A") prompt via `VK_RETURN`
+///   (`bindings.ini: A = Shift, Enter`) ONLY while `g_bIsBootFlowActive == 1` (and before `ped != 0`)
+///   keeps profile/save init 100% intact and skips the Press-X screen automatically with zero manual input!
 #[cfg(windows)]
-unsafe fn patch_skip_boot_flow(image_base: usize) {
+fn spawn_boot_flow_auto_confirm(image_base: usize) {
     if std::env::var("SIXM_SKIP_BOOT_FLOW").as_deref() == Ok("0") {
         return;
     }
-    const LAUNCH_BOOT_FLOW_SIG_RVA: usize = 0x021B_8E60;
-    const LAUNCH_BOOT_FLOW_CALL_RVA: usize = 0x021B_8E70;
-    const EXPECTED_PREFIX: [u8; 21] = [
-        0xBA, 0x34, 0x64, 0xAB, 0xBA, // mov edx, 0xBAAB6434 ("BOOT_FLOW")
-        0x45, 0x31, 0xC0, // xor r8d, r8d
-        0x49, 0x89, 0xF9, // mov r9, rdi
-        0xC6, 0x44, 0x24, 0x20, 0x00, // mov byte ptr [rsp+0x20], 0
-        0xE8, 0x2B, 0x0A, 0x15, 0x00, // call LaunchUiApp (0x023098A0)
-    ];
+    const BOOT_FLOW_ACTIVE_RVA: usize = 0x074F_B480;
+    std::thread::spawn(move || {
+        extern "system" {
+            fn GetCurrentProcessId() -> u32;
+        }
+        #[link(name = "user32")]
+        extern "system" {
+            fn EnumWindows(
+                lp_enum_func: unsafe extern "system" fn(isize, isize) -> i32,
+                l_param: isize,
+            ) -> i32;
+            fn GetWindowThreadProcessId(h_wnd: isize, lpdw_process_id: *mut u32) -> u32;
+            fn IsWindowVisible(h_wnd: isize) -> i32;
+            fn PostMessageW(h_wnd: isize, msg: u32, w_param: usize, l_param: isize) -> i32;
+        }
+        struct FindCtx {
+            pid: u32,
+            hwnd: isize,
+        }
+        unsafe extern "system" fn enum_cb(hwnd: isize, lparam: isize) -> i32 {
+            let ctx = &mut *(lparam as *mut FindCtx);
+            let mut wpid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, &mut wpid);
+            if wpid == ctx.pid && IsWindowVisible(hwnd) != 0 {
+                ctx.hwnd = hwnd;
+                return 0;
+            }
+            1
+        }
+        const WM_KEYDOWN: u32 = 0x0100;
+        const WM_KEYUP: u32 = 0x0101;
+        const VK_RETURN: usize = 0x0D;
+        // Scan code 0x1C (Enter)
+        const LPARAM_DOWN: isize = 0x001C_0001;
+        const LPARAM_UP: isize = (0xC01C_0001u32 as i32) as isize;
 
-    let sig_ptr = (image_base + LAUNCH_BOOT_FLOW_SIG_RVA) as *const u8;
-    let call_ptr = (image_base + LAUNCH_BOOT_FLOW_CALL_RVA) as *mut u8;
-    let slice = std::slice::from_raw_parts(sig_ptr, EXPECTED_PREFIX.len());
-    if slice != EXPECTED_PREFIX {
-        crate::append_log_line(&format!(
-            "[boot-skip] signature mismatch at 0x{:x} (already patched or different build)",
-            sig_ptr as usize
-        ));
-        return;
-    }
+        let flag_ptr = (image_base + BOOT_FLOW_ACTIVE_RVA) as *const u8;
+        let mut saw_boot_flow = false;
+        let mut pulses = 0u32;
 
-    extern "system" {
-        fn VirtualProtect(
-            lp_address: *mut c_void,
-            dw_size: usize,
-            fl_new_protect: u32,
-            lpfl_old_protect: *mut u32,
-        ) -> i32;
-        fn FlushInstructionCache(
-            h_process: *mut c_void,
-            lp_base_address: *const c_void,
-            dw_size: usize,
-        ) -> i32;
-        fn GetCurrentProcess() -> *mut c_void;
-    }
-    const PAGE_EXECUTE_READWRITE: u32 = 0x40;
-    let mut old_prot: u32 = 0;
-    if VirtualProtect(call_ptr as *mut c_void, 5, PAGE_EXECUTE_READWRITE, &mut old_prot) != 0 {
-        std::ptr::write_bytes(call_ptr, 0x90, 5);
-        let _ = FlushInstructionCache(GetCurrentProcess(), call_ptr as *const c_void, 5);
-        let mut tmp: u32 = 0;
-        let _ = VirtualProtect(call_ptr as *mut c_void, 5, old_prot, &mut tmp);
-        crate::append_log_line(&format!(
-            "[boot-skip] patched CGame::LaunchBootFlow (0x{:x}) -> 5x NOP (IIS Press-X screen disabled!)",
-            call_ptr as usize
-        ));
-    } else {
-        crate::append_log_line("[boot-skip] VirtualProtect failed for LaunchBootFlow patch");
-    }
+        // Monitor for up to 120s during initial startup; exit immediately once BOOT_FLOW finishes
+        for _ in 0..240 {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let active = unsafe { std::ptr::read_volatile(flag_ptr) != 0 };
+            if active {
+                if !saw_boot_flow {
+                    saw_boot_flow = true;
+                    crate::append_log_line(&format!(
+                        "[boot-skip] BOOT_FLOW active (0x{:x}=1) -> auto-confirming IIS Press-X screen",
+                        flag_ptr as usize
+                    ));
+                }
+                let mut fctx = FindCtx {
+                    pid: unsafe { GetCurrentProcessId() },
+                    hwnd: 0,
+                };
+                unsafe {
+                    EnumWindows(enum_cb, (&mut fctx as *mut FindCtx) as isize);
+                }
+                if fctx.hwnd != 0 {
+                    unsafe {
+                        PostMessageW(fctx.hwnd, WM_KEYDOWN, VK_RETURN, LPARAM_DOWN);
+                        std::thread::sleep(std::time::Duration::from_millis(60));
+                        PostMessageW(fctx.hwnd, WM_KEYUP, VK_RETURN, LPARAM_UP);
+                    }
+                    pulses += 1;
+                    if pulses == 1 || pulses % 5 == 0 {
+                        crate::append_log_line(&format!(
+                            "[boot-skip] sent VK_RETURN confirm pulse #{pulses} to hwnd=0x{:x}",
+                            fctx.hwnd
+                        ));
+                    }
+                }
+            } else if saw_boot_flow {
+                crate::append_log_line(&format!(
+                    "[boot-skip] BOOT_FLOW exited cleanly after {pulses} confirm pulse(s) -> entering loading sliders!"
+                ));
+                break;
+            }
+        }
+    });
 }
 
 pub struct DirectScarlettDriver {
@@ -2317,11 +2349,9 @@ impl DirectScarlettDriver {
         let image_base = locate_scarlett_image_base(&SCARLETT_PROFILE)?;
         let invoker = DirectRvaNativeInvoker::new(image_base);
 
-        // Skip IIS ("Press X / A") boot flow screen automatically on SIXM client launch
+        // Auto-confirm IIS ("Press X / A") screen while BOOT_FLOW (0x074FB480) is active
         #[cfg(windows)]
-        unsafe {
-            patch_skip_boot_flow(image_base);
-        }
+        spawn_boot_flow_auto_confirm(image_base);
 
         // Install 19-byte trampoline detour on `script_tick` (RVA 0x03DE2550)
         #[cfg(windows)]
