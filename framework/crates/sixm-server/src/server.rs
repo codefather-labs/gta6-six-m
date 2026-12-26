@@ -4665,6 +4665,26 @@ async fn handle_admin_delete_vehicle<S: StoragePort + 'static>(
     )
 }
 
+#[derive(Debug, Deserialize)]
+struct AdminSetPlayerModelRequest {
+    session_id: Option<Uuid>,
+    model_hash: u32,
+}
+
+async fn handle_admin_set_player_model<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminSetPlayerModelRequest>,
+) -> (StatusCode, Json<AdminCommandResponse>) {
+    dispatch_admin_to_session(
+        &state,
+        req.session_id,
+        sixm_protocol::AdminAction::SetPlayerModel {
+            model_hash: req.model_hash,
+        },
+        "set_player_model",
+    )
+}
+
 async fn handle_admin_give_weapon<S: StoragePort + 'static>(
     State(state): State<Arc<RpServerState<S>>>,
     Json(req): Json<AdminGiveWeaponRequest>,
@@ -5485,6 +5505,7 @@ pub fn build_router<S: StoragePort + 'static>(state: Arc<RpServerState<S>>) -> R
         .route("/api/admin/spawn-pickup", post(handle_admin_spawn_pickup::<S>))
         .route("/api/admin/delete-vehicle", post(handle_admin_delete_vehicle::<S>))
         .route("/api/admin/give-weapon", post(handle_admin_give_weapon::<S>))
+        .route("/api/admin/set-player-model", post(handle_admin_set_player_model::<S>))
         .route("/api/admin/equip-apparel", post(handle_admin_equip_apparel::<S>))
         .route("/api/admin/assign-business", post(handle_admin_assign_business::<S>))
         .route("/api/admin/assign-property", post(handle_admin_assign_property::<S>))

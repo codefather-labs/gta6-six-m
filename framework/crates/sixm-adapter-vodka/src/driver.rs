@@ -236,6 +236,8 @@ struct EngineState {
     pending_vehicle_spawns: Vec<PendingVehicleSpawn>,
     pending_ped_spawns: Vec<PendingPedSpawn>,
     pending_object_spawns: Vec<PendingObjectSpawn>,
+    pending_player_model: Option<(u64, u32)>,
+    post_model_delay_ticks: u8,
     pending_ground_weapon_drops: Vec<(u32, Vec3, u32)>,
     last_spawned_vehicle: Option<EntityHandle128>,
     seen_unknown_event_sigs: std::collections::HashSet<u64>,
@@ -293,6 +295,8 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                 pending_vehicle_spawns: Vec::new(),
                 pending_ped_spawns: Vec::new(),
                 pending_object_spawns: Vec::new(),
+                pending_player_model: None,
+                post_model_delay_ticks: 0,
                 pending_ground_weapon_drops: Vec::new(),
                 last_spawned_vehicle: None,
                 seen_unknown_event_sigs: std::collections::HashSet::new(),
@@ -973,6 +977,7 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                             | AdminAction::SpawnGroundWeapon { .. }
                             | AdminAction::SpawnWorldObject { .. }
                             | AdminAction::SpawnPickup { .. }
+                            | AdminAction::SetPlayerModel { .. }
                     ) && !can_invoke_managed_async_natives()
                     {
                         st.pending_handler_admin.push(action.clone());
@@ -1077,6 +1082,78 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
 
         if can_invoke_managed_async_natives() && !st.pending_object_spawns.is_empty() {
             self.pump_pending_object_spawns(&mut st, &mut ctx);
+        }
+
+        if can_invoke_managed_async_natives() {
+            if let Some((model64, wait_ticks)) = st.pending_player_model {
+                ctx.reset();
+                ctx.push_u64(model64);
+                let loaded = self.invoker.invoke(NativeId::HasModelLoaded, &mut ctx) && ctx.result_bool();
+                if loaded {
+                    ctx.reset();
+                    let player_id = if self.invoker.invoke(NativeId::PlayerId, &mut ctx) {
+                        ctx.result_i32()
+                    } else {
+                        0
+                    };
+                    ctx.reset();
+                    ctx.push_handle(ped);
+                    let before_model = if self.invoker.invoke(NativeId::GetEntityModel, &mut ctx) {
+                        ctx.result_u64()
+                    } else {
+                        0
+                    };
+                    ctx.reset();
+                    ctx.push_i32(player_id);
+                    ctx.push_u64(model64);
+                    ctx.push_bool(true);
+                    let ok = self.invoker.invoke(NativeId::SetPlayerModel, &mut ctx);
+                    crate::append_log_line(&format!(
+                        "[player_model] SetPlayerModel enqueued pid={} model64=0x{:016x} flag=true wait={} ok={} old_ped=0x{:016x}:{:016x} before_model=0x{:016x}",
+                        player_id, model64, wait_ticks, ok, ped.hi, ped.lo, before_model
+                    ));
+                    ctx.reset();
+                    ctx.push_u64(model64);
+                    self.invoker.invoke(NativeId::SetModelAsNoLongerNeeded, &mut ctx);
+                    st.pending_player_model = None;
+                    st.post_model_delay_ticks = 15;
+                } else if wait_ticks < 300 {
+                    if wait_ticks % 30 == 0 {
+                        ctx.reset();
+                        ctx.push_u64(model64);
+                        self.invoker.invoke(NativeId::RequestModel, &mut ctx);
+                    }
+                    st.pending_player_model = Some((model64, wait_ticks + 1));
+                } else {
+                    crate::append_log_line(&format!(
+                        "[player_model] timeout waiting for model64=0x{:016x}",
+                        model64
+                    ));
+                    st.pending_player_model = None;
+                    st.post_model_delay_ticks = 1;
+                }
+            } else if st.post_model_delay_ticks > 0 {
+                st.post_model_delay_ticks -= 1;
+                if st.post_model_delay_ticks == 0 {
+                    ctx.reset();
+                    let fresh_ped = if self.invoker.invoke(NativeId::PlayerPedId, &mut ctx) {
+                        ctx.result_handle()
+                    } else {
+                        ped
+                    };
+                    ctx.reset();
+                    ctx.push_handle(fresh_ped);
+                    let live_model64 = if self.invoker.invoke(NativeId::GetEntityModel, &mut ctx) {
+                        ctx.result_u64()
+                    } else {
+                        0
+                    };
+                    crate::append_log_line(&format!(
+                        "[player_model] post-swap verified fresh_ped=0x{:016x}:{:016x} live_model64=0x{:016x}",
+                        fresh_ped.hi, fresh_ped.lo, live_model64
+                    ));
+                }
+            }
         }
 
         if !st.pending_ground_weapon_drops.is_empty() {
@@ -2491,6 +2568,18 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                     ));
                 }
             }
+            AdminAction::SetPlayerModel { model_hash } => {
+                let resolved64 = resolve_live_ped_model_hash64(*model_hash, &self.invoker, ctx)
+                    .unwrap_or(*model_hash as u64);
+                ctx.reset();
+                ctx.push_u64(resolved64);
+                self.invoker.invoke(NativeId::RequestModel, ctx);
+                crate::append_log_line(&format!(
+                    "[player_model] queued RequestModel req=0x{:08x} resolved64=0x{:016x}",
+                    model_hash, resolved64
+                ));
+                st.pending_player_model = Some((resolved64, 0));
+            }
             AdminAction::SetRelationship {
                 level,
                 state,
@@ -2863,6 +2952,16 @@ fn resolve_live_ped_model_hash64<I: NativeInvoker>(
 ) -> Option<u64> {
     #[cfg(all(windows, target_arch = "x86_64"))]
     {
+        // Fast path: check if the 32-bit hash is directly accepted by STREAMING::IS_MODEL_A_PED
+        ctx.reset();
+        ctx.push_u64(hash32 as u64);
+        if invoker.invoke(NativeId::IsModelAPed, ctx) && ctx.result_bool() {
+            crate::append_log_line(&format!(
+                "[animal_ped] direct IS_MODEL_A_PED hit req=0x{:08x}",
+                hash32
+            ));
+            return Some(hash32 as u64);
+        }
         const MODEL_TABLE_RVA: usize = 0x076D_5CD0;
         const MODEL_BUCKET_COUNT_RVA: usize = 0x076D_5CD4;
         const BUCKET_STRIDE: usize = 0x58;

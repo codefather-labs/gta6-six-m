@@ -867,6 +867,10 @@ pub enum AdminAction {
         #[serde(default)]
         probe_id: Option<String>,
     },
+    /// Change local player's ped model / skin (`STREAMING::REQUEST_MODEL` + `PLAYER::SET_PLAYER_MODEL`).
+    SetPlayerModel {
+        model_hash: u32,
+    },
     /// Mutate Jason<->Lucia protagonist relationship and/or inter-character relationship groups (`PLAYER::_SET_RELATIONSHIP_VALUE`, `_SET_RELATIONSHIP_STATE`, `PERSCHAR::_SET_PERSCHAR_RELATIONSHIP_SCORE`, `PED::SET_RELATIONSHIP_BETWEEN_GROUPS`).
     SetRelationship {
         #[serde(default)]

@@ -143,6 +143,8 @@ pub enum NativeId {
     ChangePedStamina,
     StatIdSetInt,
     StatIdGetInt,
+    // Player Model / Skin Swap (PLAYER::CHANGE_PLAYER_PED; SetPlayerModel declared above)
+    ChangePlayerPed,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -297,6 +299,8 @@ pub const SCARLETT_1_0_2_1_NATIVES: &[NativeEntry] = &[
     NativeEntry { id: NativeId::ChangePedStamina, name: "PED::CHANGE_PED_STAMINA", hash: 0x3F1794613C2B48AB, rva: 0x04BC_75B0 },
     NativeEntry { id: NativeId::StatIdSetInt, name: "STATS::STAT_ID_SET_INT", hash: 0x6A19A1115B220A20, rva: 0x0446_40B0 },
     NativeEntry { id: NativeId::StatIdGetInt, name: "STATS::STAT_ID_GET_INT", hash: 0x37FD10C1898043D5, rva: 0x0446_3DE0 },
+    // Player Model / Skin Swap (SetPlayerModel declared above)
+    NativeEntry { id: NativeId::ChangePlayerPed, name: "PLAYER::CHANGE_PLAYER_PED", hash: 0xF4F8302A9720DDC6, rva: 0x0445_C5A0 },
 ];
 
 pub fn lookup_native_rva(id: NativeId) -> Option<u32> {
