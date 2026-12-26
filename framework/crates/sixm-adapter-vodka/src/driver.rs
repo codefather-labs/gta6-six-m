@@ -761,6 +761,7 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
             }
             return;
         }
+        LOCAL_PED_SPAWNED.store(true, Ordering::Release);
 
         // Always capture & log live local player coordinates FIRST before any bootstrap mutations
         let fallback = self.cached_local_sample();
@@ -2018,6 +2019,8 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
 /// MUST only be invoked when this flag is true (or in unit tests).
 static SCRIPT_HANDLER_ACTIVE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+static LOCAL_PED_SPAWNED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 fn can_invoke_script_resource_natives() -> bool {
     ORIG_SCRIPT_TICK.load(Ordering::Acquire) == 0 || SCRIPT_HANDLER_ACTIVE.load(Ordering::Acquire)
@@ -2031,6 +2034,7 @@ thread_local! {
     static IN_SIXM_TICK: Cell<bool> = const { Cell::new(false) };
     static LAST_PUMP_MS: Cell<u64> = const { Cell::new(0) };
     static CACHED_HANDLER_THREAD: Cell<usize> = const { Cell::new(0) };
+    static CACHED_HANDLER_PTR: Cell<usize> = const { Cell::new(0) };
     static CACHED_HANDLER_PUMPS: Cell<u32> = const { Cell::new(0) };
 }
 
@@ -2115,25 +2119,36 @@ unsafe fn script_thread_has_handler(script_thread: *mut c_void) -> bool {
 
 /// Zero-syscall live check for an already-validated cached `GtaThread`:
 /// calls `vtable[4]` (`GetScriptHandler()`) directly and verifies the returned
-/// `CGameScriptHandler*` is non-null with a valid resource count (`< 0x10000`).
+/// `CGameScriptHandler*` matches our previously VirtualQuery-verified handler pointer
+/// (or validates a new canonical pointer with `is_readable_user_ptr` once).
 #[cfg(all(windows, target_arch = "x86_64"))]
 unsafe fn cached_script_thread_still_has_handler(script_thread: *mut c_void) -> bool {
-    if script_thread.is_null() {
+    let st_addr = script_thread as usize;
+    if st_addr < 0x10000 || st_addr > 0x0000_7FFF_FFFF_0000 {
         return false;
     }
     let vtable = *(script_thread as *const *const usize);
-    if vtable.is_null() {
+    let vt_addr = vtable as usize;
+    if vt_addr < 0x10000 || vt_addr > 0x0000_7FFF_FFFF_0000 {
         return false;
     }
     let get_handler_addr = *vtable.add(4);
-    if get_handler_addr == 0 {
+    if get_handler_addr < 0x10000 || get_handler_addr > 0x0000_7FFF_FFFF_0000 {
         return false;
     }
     let get_handler: unsafe extern "C" fn(*mut c_void) -> *mut c_void =
         std::mem::transmute(get_handler_addr);
     let handler = get_handler(script_thread) as *const u8;
-    if handler.is_null() {
+    let h_addr = handler as usize;
+    if h_addr < 0x10000 || h_addr > 0x0000_7FFF_FFFF_0000 {
         return false;
+    }
+    let prev_h = CACHED_HANDLER_PTR.with(|c| c.get());
+    if h_addr != prev_h {
+        if !is_readable_user_ptr(handler) || !is_readable_user_ptr(handler.add(0x148)) {
+            return false;
+        }
+        CACHED_HANDLER_PTR.with(|c| c.set(h_addr));
     }
     let res_count = *(handler.add(0x144) as *const u32);
     res_count < 0x10000
@@ -2202,6 +2217,7 @@ unsafe extern "C" fn sixm_script_tick_detour(script_thread: *mut c_void) {
             let ok = cached_script_thread_still_has_handler(script_thread);
             if !ok {
                 CACHED_HANDLER_THREAD.with(|c| c.set(0));
+                CACHED_HANDLER_PTR.with(|c| c.set(0));
             }
             ok
         } else {
@@ -2242,96 +2258,113 @@ unsafe extern "C" fn sixm_script_tick_detour(script_thread: *mut c_void) {
     IN_SIXM_TICK.with(|c| c.set(false));
 }
 
-/// Binary-verified RAGE 9 1.0.2.1 `BOOT_FLOW` (`joaat("BOOT_FLOW") == 0xBAAB6434`) live auto-confirm:
-/// - `0x02340188` & `0x02345DA8` write `g_bIsBootFlowActive` (`image_base + 0x074FB480`) = `IsUiAppActive("BOOT_FLOW")`.
-/// - Unlike NOPing `CGame::LaunchBootFlow` (which skips Xbox profile sign-in and stalls `WaitForBootFlow`),
-///   letting `BOOT_FLOW` run while auto-confirming the IIS ("Press X / A") prompt via `VK_RETURN`
-///   (`bindings.ini: A = Shift, Enter`) ONLY while `g_bIsBootFlowActive == 1` (and before `ped != 0`)
-///   keeps profile/save init 100% intact and skips the Press-X screen automatically with zero manual input!
+/// Auto-confirm the GTA VI 1.0.2.1 IIS ("Press X / A to Continue") boot screen from inside
+/// the elevated `vodka.exe` process using `SendInput` (`VK_RETURN`, scan code `0x1C`, which
+/// `VodkaLauncher/bindings.ini` maps to Xbox `A` / PlayStation `X`).
+/// Strictly gated:
+/// - Only fires while `LOCAL_PED_SPAWNED == false` (stops immediately once world loads).
+/// - Only fires when `GetForegroundWindow()` belongs to this `vodka.exe` process (never types into other apps).
+/// - Opt-out via `SIXM_SKIP_BOOT_FLOW=0`.
 #[cfg(windows)]
-fn spawn_boot_flow_auto_confirm(image_base: usize) {
+fn spawn_boot_flow_auto_confirm(_image_base: usize) {
     if std::env::var("SIXM_SKIP_BOOT_FLOW").as_deref() == Ok("0") {
         return;
     }
-    const BOOT_FLOW_ACTIVE_RVA: usize = 0x074F_B480;
     std::thread::spawn(move || {
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct KeybdInput {
+            w_vk: u16,
+            w_scan: u16,
+            dw_flags: u32,
+            time: u32,
+            dw_extra_info: usize,
+        }
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct InputUnion {
+            ki: KeybdInput,
+            _pad: [u8; 8],
+        }
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct Input {
+            r#type: u32,
+            u: InputUnion,
+        }
+        const _: () = assert!(std::mem::size_of::<Input>() == 40);
         extern "system" {
             fn GetCurrentProcessId() -> u32;
         }
         #[link(name = "user32")]
         extern "system" {
-            fn EnumWindows(
-                lp_enum_func: unsafe extern "system" fn(isize, isize) -> i32,
-                l_param: isize,
-            ) -> i32;
+            fn GetForegroundWindow() -> isize;
             fn GetWindowThreadProcessId(h_wnd: isize, lpdw_process_id: *mut u32) -> u32;
-            fn IsWindowVisible(h_wnd: isize) -> i32;
-            fn PostMessageW(h_wnd: isize, msg: u32, w_param: usize, l_param: isize) -> i32;
+            fn SendInput(c_inputs: u32, p_inputs: *const Input, cb_size: i32) -> u32;
         }
-        struct FindCtx {
-            pid: u32,
-            hwnd: isize,
-        }
-        unsafe extern "system" fn enum_cb(hwnd: isize, lparam: isize) -> i32 {
-            let ctx = &mut *(lparam as *mut FindCtx);
-            let mut wpid: u32 = 0;
-            GetWindowThreadProcessId(hwnd, &mut wpid);
-            if wpid == ctx.pid && IsWindowVisible(hwnd) != 0 {
-                ctx.hwnd = hwnd;
-                return 0;
-            }
-            1
-        }
-        const WM_KEYDOWN: u32 = 0x0100;
-        const WM_KEYUP: u32 = 0x0101;
-        const VK_RETURN: usize = 0x0D;
-        // Scan code 0x1C (Enter)
-        const LPARAM_DOWN: isize = 0x001C_0001;
-        const LPARAM_UP: isize = (0xC01C_0001u32 as i32) as isize;
+        const INPUT_KEYBOARD: u32 = 1;
+        const KEYEVENTF_SCANCODE: u32 = 0x0008;
+        const KEYEVENTF_KEYUP: u32 = 0x0002;
+        const VK_RETURN: u16 = 0x0D;
+        const SCAN_ENTER: u16 = 0x1C;
 
-        let flag_ptr = (image_base + BOOT_FLOW_ACTIVE_RVA) as *const u8;
-        let mut saw_boot_flow = false;
+        let my_pid = unsafe { GetCurrentProcessId() };
+        // Wait 6s for D3D12/shader init before pulsing Enter on the IIS screen
+        std::thread::sleep(std::time::Duration::from_secs(6));
         let mut pulses = 0u32;
 
-        // Monitor for up to 120s during initial startup; exit immediately once BOOT_FLOW finishes
-        for _ in 0..240 {
-            std::thread::sleep(std::time::Duration::from_millis(500));
-            let active = unsafe { std::ptr::read_volatile(flag_ptr) != 0 };
-            if active {
-                if !saw_boot_flow {
-                    saw_boot_flow = true;
-                    crate::append_log_line(&format!(
-                        "[boot-skip] BOOT_FLOW active (0x{:x}=1) -> auto-confirming IIS Press-X screen",
-                        flag_ptr as usize
-                    ));
-                }
-                let mut fctx = FindCtx {
-                    pid: unsafe { GetCurrentProcessId() },
-                    hwnd: 0,
-                };
-                unsafe {
-                    EnumWindows(enum_cb, (&mut fctx as *mut FindCtx) as isize);
-                }
-                if fctx.hwnd != 0 {
-                    unsafe {
-                        PostMessageW(fctx.hwnd, WM_KEYDOWN, VK_RETURN, LPARAM_DOWN);
-                        std::thread::sleep(std::time::Duration::from_millis(60));
-                        PostMessageW(fctx.hwnd, WM_KEYUP, VK_RETURN, LPARAM_UP);
-                    }
-                    pulses += 1;
-                    if pulses == 1 || pulses % 5 == 0 {
-                        crate::append_log_line(&format!(
-                            "[boot-skip] sent VK_RETURN confirm pulse #{pulses} to hwnd=0x{:x}",
-                            fctx.hwnd
-                        ));
-                    }
-                }
-            } else if saw_boot_flow {
+        for _ in 0..45 {
+            if LOCAL_PED_SPAWNED.load(Ordering::Acquire) {
                 crate::append_log_line(&format!(
-                    "[boot-skip] BOOT_FLOW exited cleanly after {pulses} confirm pulse(s) -> entering loading sliders!"
+                    "[boot-skip] local ped spawned after {pulses} IIS confirm pulse(s); stopping auto-confirm"
                 ));
                 break;
             }
+            let fg = unsafe { GetForegroundWindow() };
+            let mut fg_pid: u32 = 0;
+            if fg != 0 {
+                unsafe {
+                    GetWindowThreadProcessId(fg, &mut fg_pid);
+                }
+            }
+            if fg_pid == my_pid {
+                let down = Input {
+                    r#type: INPUT_KEYBOARD,
+                    u: InputUnion {
+                        ki: KeybdInput {
+                            w_vk: VK_RETURN,
+                            w_scan: SCAN_ENTER,
+                            dw_flags: 0,
+                            time: 0,
+                            dw_extra_info: 0,
+                        },
+                        _pad: [0u8; 8],
+                    },
+                };
+                let up = Input {
+                    r#type: INPUT_KEYBOARD,
+                    u: InputUnion {
+                        ki: KeybdInput {
+                            w_vk: VK_RETURN,
+                            w_scan: SCAN_ENTER,
+                            dw_flags: KEYEVENTF_KEYUP,
+                            time: 0,
+                            dw_extra_info: 0,
+                        },
+                        _pad: [0u8; 8],
+                    },
+                };
+                let sent_down = unsafe { SendInput(1, &down, std::mem::size_of::<Input>() as i32) };
+                std::thread::sleep(std::time::Duration::from_millis(80));
+                let sent_up = unsafe { SendInput(1, &up, std::mem::size_of::<Input>() as i32) };
+                pulses += 1;
+                if pulses == 1 || pulses % 5 == 0 {
+                    crate::append_log_line(&format!(
+                        "[boot-skip] SendInput Enter/A confirm pulse #{pulses} (fg_pid={my_pid}, sent={sent_down}/{sent_up})"
+                    ));
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1200));
         }
     });
 }
