@@ -930,6 +930,7 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                         action,
                         AdminAction::GiveWeaponWithMods { .. }
                             | AdminAction::SpawnVehicle { .. }
+                            | AdminAction::SpawnPed { .. }
                     ) && !can_invoke_script_resource_natives()
                     {
                         st.pending_handler_admin.push(action.clone());
@@ -1094,42 +1095,22 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
             }
 
             if model_ready {
-                let (ok_invoke, raw_handle) = if effective_model_hash > (u32::MAX as u64) {
-                    // Binary-verified RAGE 9 1.0.2.1 PED::_CREATE_PED_64 (0x04BC8DC0) 13-slot 64-bit hash ABI:
-                    // [+0x00]=u64 model_hash (48 8B 08), [+0x08..+0x18]=ScrVec3 pos, [+0x18]=f32 heading,
-                    // [+0x20]=bool isNet, [+0x28]=bool bScriptHost, [+0x30]=u64, [+0x38]=u64,
-                    // [+0x40]=u32, [+0x48]=u32, [+0x50..+0x60]=ScrVec3(0), [+0x60]=u32 -> ret[0]=handle
-                    ctx.reset();
-                    ctx.push_u64(effective_model_hash);
-                    ctx.push_vec3(transform.position);
-                    ctx.push_f32(transform.heading);
-                    ctx.push_bool(false);
-                    ctx.push_bool(false);
-                    ctx.push_u64(0);
-                    ctx.push_u64(0);
-                    ctx.push_u32(0);
-                    ctx.push_u32(0);
-                    ctx.push_vec3(Vec3::default());
-                    ctx.push_u32(0);
-                    let ok = self.invoker.invoke(NativeId::CreatePed64, &mut ctx);
-                    (ok, ctx.result_handle())
-                } else {
-                    // Binary-verified RAGE 9 1.0.2.1 PED::_CREATE_PED_WITH_FLAGS (0x04BC9040) 12-slot ABI:
-                    ctx.reset();
-                    ctx.push_u64(effective_model_hash);
-                    ctx.push_vec3(transform.position);
-                    ctx.push_f32(transform.heading);
-                    ctx.push_bool(false);
-                    ctx.push_bool(false);
-                    ctx.push_bool(false);
-                    ctx.push_u64(0);
-                    ctx.push_bool(false);
-                    ctx.push_u64(0);
-                    ctx.push_u64(0);
-                    ctx.push_u32(0);
-                    let ok = self.invoker.invoke(NativeId::CreatePedWithFlags, &mut ctx);
-                    (ok, ctx.result_handle())
-                };
+                // Binary-verified RAGE 9 1.0.2.1 PED::_CREATE_PED_WITH_FLAGS (0x04BC9040) 12-slot ABI:
+                // (Avoids CreatePed64 0x04BC8DC0 which deadlocked the script thread on pid=19368).
+                ctx.reset();
+                ctx.push_u64(effective_model_hash);
+                ctx.push_vec3(transform.position);
+                ctx.push_f32(transform.heading);
+                ctx.push_bool(false);
+                ctx.push_bool(false);
+                ctx.push_bool(false);
+                ctx.push_u64(0);
+                ctx.push_bool(false);
+                ctx.push_u64(0);
+                ctx.push_u64(0);
+                ctx.push_u32(0);
+                let ok_invoke = self.invoker.invoke(NativeId::CreatePedWithFlags, &mut ctx);
+                let raw_handle = ctx.result_handle();
                 let handle = if ok_invoke && raw_handle.is_valid() {
                     crate::append_log_line(&format!(
                         "[remote_ped] SPAWNED id={} model=0x{:016x} handle=0x{:016x}:{:016x} pos=({:.1},{:.1},{:.1})",
@@ -1568,36 +1549,24 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                 weapon_hash,
                 ..
             } => {
-                let npc_id = Uuid::new_v4();
-                let mh = if *model_hash == 0 {
-                    DEFAULT_JASON_MODEL_HASH
-                } else {
-                    *model_hash
-                };
-                crate::append_log_line(&format!(
-                    "[remote_ped] ADMIN_SPAWN_PED id={} hash=0x{:08x} pos=({:.1},{:.1},{:.1}) wep={:?}",
-                    npc_id, mh, position.x, position.y, position.z, weapon_hash
-                ));
+                // Binary-verified RAGE 9 1.0.2.1 PED::_CLONE_PED_ASYNC (0x04BC8A50) 8-slot ABI:
+                // [+0x00..+0x0F]=EntityHandle128 ped, [+0x10]=bool isNet, [+0x18]=bool bScriptHost,
+                // [+0x20]=u64(0), [+0x28]=bool copyHeadBlend, [+0x30]=u64 cancelToken, [+0x38]=i32 typeHandle
+                // Clones the local player's already-resident ped immediately with zero model streaming!
                 ctx.reset();
-                ctx.push_u32(mh);
-                self.invoker.invoke(NativeId::RequestModel, ctx);
-                st.remote_slots.insert(
-                    npc_id,
-                    RemotePedSlot::PendingModelLoad {
-                        model_hash: mh,
-                        display_name: format!("NPC-0x{mh:08x}"),
-                        transform: EntityTransform {
-                            position: *position,
-                            velocity: Vec3::default(),
-                            heading: *heading,
-                            on_foot: true,
-                            vehicle_id: None,
-                            seat_index: None,
-                        },
-                        weapon_hash: *weapon_hash,
-                        wait_ticks: 0,
-                    },
-                );
+                ctx.push_handle(ped);
+                ctx.push_bool(false);
+                ctx.push_bool(false);
+                ctx.push_u64(0);
+                ctx.push_bool(true);
+                ctx.push_u64(0);
+                ctx.push_i32(0);
+                let ok_clone = self.invoker.invoke(NativeId::ClonePedAsync, ctx);
+                let clone_ret = ctx.result_u64();
+                crate::append_log_line(&format!(
+                    "[remote_ped] CLONE_PED_ASYNC ped=0x{:016x}:{:016x} req_hash=0x{:08x} pos=({:.1},{:.1},{:.1}) hdg={:.1} wep={:?} ok={} ret=0x{:016x}",
+                    ped.hi, ped.lo, model_hash, position.x, position.y, position.z, heading, weapon_hash, ok_clone, clone_ret
+                ));
             }
             AdminAction::DeleteSpawnedVehicle => {
                 if let Some(mut prev) = st.last_spawned_vehicle.take() {
@@ -2019,6 +1988,8 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
 /// MUST only be invoked when this flag is true (or in unit tests).
 static SCRIPT_HANDLER_ACTIVE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+static SCRIPT_TICK_ALIVE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 static LOCAL_PED_SPAWNED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -2160,21 +2131,23 @@ unsafe extern "C" fn sixm_script_tick_detour(script_thread: *mut c_void) {
         let orig: Gta6ScriptTickFn = std::mem::transmute(orig_addr);
         orig(script_thread);
     }
+    if !SCRIPT_TICK_ALIVE.load(Ordering::Relaxed) {
+        SCRIPT_TICK_ALIVE.store(true, Ordering::Release);
+    }
 
     // Fast-path FPS guard + cached handler GtaThread:
-    // Once we locate a GtaThread with a valid CGameScriptHandler, we cache its pointer and
-    // pump on every 2nd tick of THAT exact thread (0 VirtualQuery syscalls -> full 33+ FPS,
-    // and live-verified non-null CGameScriptHandler on EVERY pump!).
+    // Pump on every 4th tick of a cached handler thread OR every 64th tick of any thread
+    // so telemetry/commands NEVER stall even if a cached script thread exits, while keeping
+    // 0 VirtualQuery syscalls on the hot path (full 33+ FPS).
     let thread_addr = script_thread as usize;
     let cached = CACHED_HANDLER_THREAD.with(|c| c.get());
     let (should_pump, is_cached_hit) = if cached != 0 && thread_addr == cached {
-        LAST_PUMP_MS.with(|c| c.set(0));
         let p = CACHED_HANDLER_PUMPS.with(|c| {
             let v = c.get().wrapping_add(1);
             c.set(v);
             v
         });
-        (p % 2 == 0, true)
+        (p % 4 == 0, true)
     } else {
         let n = LAST_PUMP_MS.with(|c| {
             let v = c.get().wrapping_add(1);
@@ -2182,17 +2155,14 @@ unsafe extern "C" fn sixm_script_tick_detour(script_thread: *mut c_void) {
             v
         });
         if cached == 0 {
-            // Prime stride (17) discovers a valid handler GtaThread quickly without syscall spam;
-            // still pump on n % 64 == 0 during early boot before any handler thread exists.
             (n % 17 == 0 || n % 64 == 0, false)
-        } else if n >= 20_000 {
-            // Watchdog: if the cached GtaThread exited and stopped ticking for ~5s, re-discover.
-            CACHED_HANDLER_THREAD.with(|c| c.set(0));
-            LAST_PUMP_MS.with(|c| c.set(0));
-            (false, false)
         } else {
-            // Already have a cached handler thread; skip all other script threads at zero cost.
-            (false, false)
+            // Still pump telemetry on n % 64 == 0 even if cached thread went quiet!
+            if n % 2048 == 0 {
+                CACHED_HANDLER_THREAD.with(|c| c.set(0));
+                CACHED_HANDLER_PTR.with(|c| c.set(0));
+            }
+            (n % 64 == 0, false)
         }
     };
     if !should_pump {
@@ -2298,33 +2268,66 @@ fn spawn_boot_flow_auto_confirm(_image_base: usize) {
         }
         #[link(name = "user32")]
         extern "system" {
+            fn EnumWindows(
+                lp_enum_func: unsafe extern "system" fn(isize, isize) -> i32,
+                l_param: isize,
+            ) -> i32;
+            fn IsWindowVisible(h_wnd: isize) -> i32;
+            fn SetForegroundWindow(h_wnd: isize) -> i32;
             fn GetForegroundWindow() -> isize;
             fn GetWindowThreadProcessId(h_wnd: isize, lpdw_process_id: *mut u32) -> u32;
             fn SendInput(c_inputs: u32, p_inputs: *const Input, cb_size: i32) -> u32;
         }
+        struct FindWin {
+            pid: u32,
+            hwnd: isize,
+        }
+        unsafe extern "system" fn find_my_win(hwnd: isize, lparam: isize) -> i32 {
+            let st = &mut *(lparam as *mut FindWin);
+            let mut wpid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, &mut wpid);
+            if wpid == st.pid && IsWindowVisible(hwnd) != 0 {
+                st.hwnd = hwnd;
+                return 0;
+            }
+            1
+        }
         const INPUT_KEYBOARD: u32 = 1;
-        const KEYEVENTF_SCANCODE: u32 = 0x0008;
         const KEYEVENTF_KEYUP: u32 = 0x0002;
         const VK_RETURN: u16 = 0x0D;
         const SCAN_ENTER: u16 = 0x1C;
 
         let my_pid = unsafe { GetCurrentProcessId() };
-        // Wait 6s for D3D12/shader init before pulsing Enter on the IIS screen
+        // Wait 6s for D3D12/shader init before focusing vodka.exe and pulsing Enter on IIS
         std::thread::sleep(std::time::Duration::from_secs(6));
         let mut pulses = 0u32;
 
-        for _ in 0..45 {
-            if LOCAL_PED_SPAWNED.load(Ordering::Acquire) {
+        for _ in 0..20 {
+            if SCRIPT_TICK_ALIVE.load(Ordering::Acquire) || LOCAL_PED_SPAWNED.load(Ordering::Acquire) {
                 crate::append_log_line(&format!(
-                    "[boot-skip] local ped spawned after {pulses} IIS confirm pulse(s); stopping auto-confirm"
+                    "[boot-skip] script_tick alive after {pulses} IIS confirm pulse(s); stopping auto-confirm"
                 ));
                 break;
             }
-            let fg = unsafe { GetForegroundWindow() };
+            let mut fg = unsafe { GetForegroundWindow() };
             let mut fg_pid: u32 = 0;
             if fg != 0 {
                 unsafe {
                     GetWindowThreadProcessId(fg, &mut fg_pid);
+                }
+            }
+            if fg_pid != my_pid {
+                let mut fw = FindWin {
+                    pid: my_pid,
+                    hwnd: 0,
+                };
+                unsafe {
+                    EnumWindows(find_my_win, (&mut fw as *mut FindWin) as isize);
+                    if fw.hwnd != 0 {
+                        SetForegroundWindow(fw.hwnd);
+                        fg = GetForegroundWindow();
+                        GetWindowThreadProcessId(fg, &mut fg_pid);
+                    }
                 }
             }
             if fg_pid == my_pid {
@@ -2364,7 +2367,7 @@ fn spawn_boot_flow_auto_confirm(_image_base: usize) {
                     ));
                 }
             }
-            std::thread::sleep(std::time::Duration::from_millis(1200));
+            std::thread::sleep(std::time::Duration::from_millis(1500));
         }
     });
 }
