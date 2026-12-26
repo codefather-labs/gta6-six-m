@@ -1448,6 +1448,42 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                 let ctx = self.event_context_for(session_id);
                 let stamped = self.events.dispatch(&ctx, ev);
                 let is_idle = stamped.kind == GameEventKind::OnIdle;
+                let is_spawn = stamped.kind == GameEventKind::OnSpawn;
+                if is_idle || is_spawn {
+                    let user_opt = self
+                        .sessions
+                        .read()
+                        .unwrap()
+                        .get(&session_id)
+                        .and_then(|s| s.display_name.clone().or_else(|| s.username.clone()));
+                    let is_bot = user_opt
+                        .as_deref()
+                        .map(|n| n.to_ascii_lowercase().contains("bot"))
+                        .unwrap_or(false);
+                    if !is_bot {
+                        let cb_url = std::env::var("SIXM_HARNESS_CALLBACK_URL")
+                            .ok()
+                            .or_else(|| std::env::var("SIXM_ANTICHEAT_CALLBACK_URL").ok())
+                            .filter(|s| !s.trim().is_empty());
+                        if let Some(cb_url) = cb_url {
+                            let label = if is_idle { "sixm-player-idle" } else { "sixm-player-spawn" };
+                            let user = user_opt.unwrap_or_else(|| session_id.to_string());
+                            let payload_txt = stamped.payload.to_string();
+                            tokio::spawn(async move {
+                                let _ = reqwest::Client::new()
+                                    .post(&cb_url)
+                                    .json(&serde_json::json!({
+                                        "uuid": Uuid::new_v4().to_string(),
+                                        "type": "notification",
+                                        "label": label,
+                                        "text": format!("{user} ({session_id}) {label}: {payload_txt}"),
+                                    }))
+                                    .send()
+                                    .await;
+                            });
+                        }
+                    }
+                }
                 self.broadcast_game_event(stamped);
 
                 // Autonomous spawn-on-idle protocol: on a real player's first post-cutscene OnIdle

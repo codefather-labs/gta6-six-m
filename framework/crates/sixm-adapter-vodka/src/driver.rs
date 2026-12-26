@@ -1022,6 +1022,9 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
             .collect();
 
         for id in pending_ids {
+            if !can_invoke_script_resource_natives() {
+                break;
+            }
             let Some(RemotePedSlot::PendingModelLoad {
                 model_hash,
                 transform,
@@ -1039,40 +1042,45 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                 *wt = next_wait;
             }
 
+            // Re-issue RequestModel inside the active GtaThread script handler context on tick 1
+            if next_wait == 1 {
+                ctx.reset();
+                ctx.push_u32(model_hash);
+                self.invoker.invoke(NativeId::RequestModel, &mut ctx);
+            }
+
             ctx.reset();
             ctx.push_u32(model_hash);
-            let mut effective_model_hash = model_hash;
+            let mut effective_model_hash: u64 = model_hash as u64;
             let mut model_ready =
                 self.invoker.invoke(NativeId::HasModelLoaded, &mut ctx) && ctx.result_bool();
 
-            // STREAMING::REQUEST_MODEL (0x04461060) requires an active scrThread and returns
-            // early on the top-level script_tick hook. If the requested model hasn't loaded after
-            // 5 ticks, fall back to the local player's already-resident model hash from
-            // ENTITY::GET_ENTITY_MODEL so remote bots and /api/admin/spawn-ped spawn reliably!
-            if !model_ready && next_wait >= 5 && st.cached_local_model_hash != 0 {
+            // If the requested model still hasn't streamed after 15 handler-active ticks (~250ms),
+            // fall back to the local player's already-resident 64-bit model hash from GET_ENTITY_MODEL.
+            if !model_ready && next_wait >= 15 && st.cached_local_model_hash != 0 {
                 ctx.reset();
                 ctx.push_u64(st.cached_local_model_hash);
                 let local_loaded =
                     self.invoker.invoke(NativeId::HasModelLoaded, &mut ctx) && ctx.result_bool();
-                if next_wait == 5 {
+                if next_wait == 15 {
                     crate::append_log_line(&format!(
                         "[remote_ped] FALLBACK_CHECK id={} req=0x{:08x} local=0x{:016x} local_loaded={}",
                         id, model_hash, st.cached_local_model_hash, local_loaded
                     ));
                 }
                 if local_loaded {
-                    effective_model_hash = st.cached_local_model_hash as u32;
+                    effective_model_hash = st.cached_local_model_hash;
                     model_ready = true;
                 }
             }
 
             if model_ready {
                 // Binary-verified RAGE 9 1.0.2.1 PED::_CREATE_PED_WITH_FLAGS (0x04BC9040) 12-slot ABI:
-                // [+0x00]=u32 model_hash, [+0x08..+0x18]=ScrVec3 pos, [+0x18]=f32 heading,
+                // [+0x00]=u64 model_hash, [+0x08..+0x18]=ScrVec3 pos, [+0x18]=f32 heading,
                 // [+0x20]=bool isNet, [+0x28]=bool bScriptHostPed, [+0x30]=bool, [+0x38]=u64,
                 // [+0x40]=bool, [+0x48]=u64, [+0x50]=u64, [+0x58]=u32 flags -> ret[0]=handle
                 ctx.reset();
-                ctx.push_u32(effective_model_hash);
+                ctx.push_u64(effective_model_hash);
                 ctx.push_vec3(transform.position);
                 ctx.push_f32(transform.heading);
                 ctx.push_bool(false);
@@ -1087,14 +1095,14 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                 let raw_handle = ctx.result_handle();
                 let handle = if ok_invoke && raw_handle.is_valid() {
                     crate::append_log_line(&format!(
-                        "[remote_ped] SPAWNED id={} model=0x{:08x} handle=0x{:016x}:{:016x} pos=({:.1},{:.1},{:.1})",
+                        "[remote_ped] SPAWNED id={} model=0x{:016x} handle=0x{:016x}:{:016x} pos=({:.1},{:.1},{:.1})",
                         id, effective_model_hash, raw_handle.hi, raw_handle.lo,
                         transform.position.x, transform.position.y, transform.position.z
                     ));
                     raw_handle
                 } else {
                     crate::append_log_line(&format!(
-                        "[remote_ped] FALLBACK_SYNTHETIC id={} model=0x{:08x} ok_invoke={} raw_lo=0x{:x}",
+                        "[remote_ped] FALLBACK_SYNTHETIC id={} model=0x{:016x} ok_invoke={} raw_lo=0x{:x}",
                         id, effective_model_hash, ok_invoke, raw_handle.lo
                     ));
                     st.next_synthetic_handle += 1;
@@ -1145,9 +1153,9 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                 }
 
                 // Never release the local player's own resident model!
-                if effective_model_hash != (st.cached_local_model_hash as u32) {
+                if effective_model_hash != st.cached_local_model_hash {
                     ctx.reset();
-                    ctx.push_u32(effective_model_hash);
+                    ctx.push_u64(effective_model_hash);
                     self.invoker
                         .invoke(NativeId::SetModelAsNoLongerNeeded, &mut ctx);
                 }
@@ -1156,7 +1164,7 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                     id,
                     RemotePedSlot::Spawned {
                         handle,
-                        model_hash: effective_model_hash,
+                        model_hash: effective_model_hash as u32,
                         weapon_hash: equipped_wep,
                         was_jumping: false,
                         applied_appearance_version: 0,
@@ -1928,6 +1936,17 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
     }
 }
 
+/// Atomic flag set true only while `sixm_script_tick_detour` is executing with a live
+/// `GtaThread` whose `GetScriptHandler()` (`vtable[4]` / `+0x20`) is non-null AND bound
+/// into TLS `gs:[0x58][0] + 0x1478`. Natives that register script resources
+/// (`STREAMING::REQUEST_MODEL`, `PED::_CREATE_PED_WITH_FLAGS`, `VEHICLE::_CREATE_VEHICLE_ASYNC`)
+/// MUST only be invoked when this flag is true (or in unit tests).
+static SCRIPT_HANDLER_ACTIVE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn can_invoke_script_resource_natives() -> bool {
+    ORIG_SCRIPT_TICK.load(Ordering::Acquire) == 0 || SCRIPT_HANDLER_ACTIVE.load(Ordering::Acquire)
+}
 /// Exact GTA VI `script_tick` signature (`RVA 0x03DE2550`): `void script_tick(void* script_thread)`.
 type Gta6ScriptTickFn = unsafe extern "C" fn(*mut c_void);
 
@@ -1935,6 +1954,40 @@ static ORIG_SCRIPT_TICK: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
     static IN_SIXM_TICK: Cell<bool> = const { Cell::new(false) };
+    static LAST_PUMP_MS: Cell<u64> = const { Cell::new(0) };
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+unsafe fn tls_active_script_thread_slot() -> Option<*mut *mut c_void> {
+    let tls_array: *const *mut u8;
+    std::arch::asm!("mov {}, gs:[0x58]", out(reg) tls_array, options(nostack, readonly, preserves_flags));
+    if tls_array.is_null() {
+        return None;
+    }
+    let tls_block = *tls_array;
+    if tls_block.is_null() {
+        return None;
+    }
+    Some(tls_block.add(0x1478) as *mut *mut c_void)
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+unsafe fn script_thread_has_handler(script_thread: *mut c_void) -> bool {
+    if script_thread.is_null() {
+        return false;
+    }
+    let vtable = *(script_thread as *const *const usize);
+    if vtable.is_null() {
+        return false;
+    }
+    // Binary-verified RAGE 9 1.0.2.1 (0x04BEC3B0): `call [vtable + 0x20]` -> `GetScriptHandler()`
+    let get_handler_addr = *vtable.add(4);
+    if get_handler_addr == 0 {
+        return false;
+    }
+    let get_handler: unsafe extern "C" fn(*mut c_void) -> *mut c_void =
+        std::mem::transmute(get_handler_addr);
+    !get_handler(script_thread).is_null()
 }
 
 unsafe extern "C" fn sixm_script_tick_detour(script_thread: *mut c_void) {
@@ -1954,9 +2007,55 @@ unsafe extern "C" fn sixm_script_tick_detour(script_thread: *mut c_void) {
     if already_in {
         return;
     }
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        crate::rp_vodka_pump_tick();
-    }));
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let (has_handler, tls_slot, prev_thread) = {
+        let h = script_thread_has_handler(script_thread);
+        if h {
+            if let Some(slot) = tls_active_script_thread_slot() {
+                let prev = *slot;
+                *slot = script_thread;
+                (true, Some(slot), prev)
+            } else {
+                (false, None, std::ptr::null_mut())
+            }
+        } else {
+            (false, None, std::ptr::null_mut())
+        }
+    };
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    let (has_handler, tls_slot, prev_thread): (bool, Option<*mut *mut c_void>, *mut c_void) =
+        (false, None, std::ptr::null_mut());
+
+    // Once we have a real GtaThread with a CGameScriptHandler, pump at ~60Hz (every 15ms)
+    // instead of 300x per frame across every script thread; if no handler yet (early boot),
+    // still pump telemetry at ~20Hz (50ms).
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let min_interval = if has_handler { 15 } else { 50 };
+    let should_pump = LAST_PUMP_MS.with(|c| {
+        let last = c.get();
+        if last == 0 || now_ms.saturating_sub(last) >= min_interval {
+            c.set(now_ms);
+            true
+        } else {
+            false
+        }
+    });
+
+    if should_pump {
+        SCRIPT_HANDLER_ACTIVE.store(has_handler, Ordering::Release);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::rp_vodka_pump_tick();
+        }));
+        SCRIPT_HANDLER_ACTIVE.store(false, Ordering::Release);
+    }
+
+    if let Some(slot) = tls_slot {
+        *slot = prev_thread;
+    }
     IN_SIXM_TICK.with(|c| c.set(false));
 }
 
