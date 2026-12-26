@@ -1,6 +1,12 @@
 import "./styles.css";
-import type { NuiEnvelope } from "./protocol";
-import { formatMoney, initialNuiState, reduceNuiState, type NuiViewState } from "./state";
+import type { AdminInvokeCommand, NuiEnvelope } from "./protocol";
+import {
+  formatMoney,
+  initialNuiState,
+  reduceNuiState,
+  type AdminSubmenu,
+  type NuiViewState,
+} from "./state";
 
 let state: NuiViewState = initialNuiState();
 let socket: WebSocket | null = null;
@@ -35,6 +41,8 @@ function mountShell(): void {
   root.innerHTML = `
     <div class="nui-layer">
       <div id="nameplates-layer" class="nameplates-layer" aria-label="Remote Overhead Nameplates" style="position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:20;"></div>
+      <!-- Layer-1 Zero-Trust Gate: completely empty unless server-authoritative state.isAdmin === true -->
+      <div id="admin-trainer-host" aria-label="In-Game Admin Trainer"></div>
       <section class="panel chat-panel" aria-label="RP Chat">
         <header class="panel-header">
           <span>LEONIDA RP CHAT</span>
@@ -139,8 +147,61 @@ function mountShell(): void {
     }
   });
 
-  // Esc releases focus back to GTA VI game window; Tab toggles live player scoreboard
+  // Esc releases focus back to GTA VI game window; Tab toggles live player scoreboard;
+  // F4 toggles GTA V-style Admin Trainer ONLY when server-authoritative state.isAdmin === true.
   window.addEventListener("keydown", (e) => {
+    if (e.key === "F4") {
+      if (!state.isAdmin) return;
+      e.preventDefault();
+      state = { ...state, adminMenuOpen: !state.adminMenuOpen };
+      if (state.adminMenuOpen) {
+        sendAdminInvoke({ op: "refresh_admin_state" });
+      }
+      patchDom();
+      return;
+    }
+    if (state.isAdmin && state.adminMenuOpen && (document.activeElement?.tagName !== "INPUT")) {
+      const items = getAdminMenuItems();
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        state = { ...state, adminSelectedIndex: (state.adminSelectedIndex + 1) % Math.max(1, items.length) };
+        patchDom();
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        const len = Math.max(1, items.length);
+        state = { ...state, adminSelectedIndex: (state.adminSelectedIndex - 1 + len) % len };
+        patchDom();
+        return;
+      }
+      if (e.key === "ArrowRight") {
+        e.preventDefault();
+        cycleAdminTarget(1);
+        return;
+      }
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        cycleAdminTarget(-1);
+        return;
+      }
+      if (e.key === "Enter") {
+        e.preventDefault();
+        items[state.adminSelectedIndex]?.run();
+        return;
+      }
+      if (e.key === "Backspace") {
+        e.preventDefault();
+        if (state.adminSubmenu !== "main") {
+          state = { ...state, adminSubmenu: "main", adminSelectedIndex: 0 };
+          patchDom();
+        } else {
+          state = { ...state, adminMenuOpen: false };
+          patchDom();
+        }
+        return;
+      }
+    }
     if (e.key === "Escape") {
       (document.activeElement as HTMLElement | null)?.blur?.();
       sendIpc({ kind: "set_focus", has_focus: false, has_cursor: false });
@@ -152,8 +213,222 @@ function mountShell(): void {
   });
 }
 
+interface TrainerItem {
+  label: string;
+  right?: string;
+  run: () => void;
+}
+
+function sendAdminInvoke(command: AdminInvokeCommand): void {
+  if (!state.isAdmin) return;
+  sendIpc({
+    kind: "admin_invoke",
+    target_session_id: state.adminTargetSessionId,
+    command,
+  });
+}
+
+function cycleAdminTarget(dir: number): void {
+  const options: (string | null)[] = [null, ...state.adminPlayers.map((p) => p.session_id)];
+  const cur = options.indexOf(state.adminTargetSessionId);
+  const next = (cur + dir + options.length) % options.length;
+  state = { ...state, adminTargetSessionId: options[next] ?? null };
+  patchDom();
+}
+
+function goSubmenu(sub: AdminSubmenu): void {
+  state = { ...state, adminSubmenu: sub, adminSelectedIndex: 0 };
+  patchDom();
+}
+
+function getAdminMenuItems(): TrainerItem[] {
+  switch (state.adminSubmenu) {
+    case "main":
+      return [
+        { label: "Player Options", right: "▸", run: () => goSubmenu("player") },
+        { label: "World & Weather", right: "▸", run: () => goSubmenu("world") },
+        { label: "Vehicle Spawner (8 Cats)", right: "▸", run: () => goSubmenu("vehicles") },
+        { label: "Weapon Spawner", right: "▸", run: () => goSubmenu("weapons") },
+        { label: "Props, Pickups & Wildlife", right: "▸", run: () => goSubmenu("entities") },
+        { label: "Relationships & Stats", right: "▸", run: () => goSubmenu("relations") },
+        { label: "Spawn Locations (Сохранить спавн)", right: `${state.adminSpawnPoints.length} ▸`, run: () => goSubmenu("spawns") },
+        { label: "Refresh Players & Spawns", right: "↻", run: () => sendAdminInvoke({ op: "refresh_admin_state" }) },
+      ];
+    case "player":
+      return [
+        {
+          label: "God Mode (Invincible)",
+          right: state.adminGodMode ? "ON" : "OFF",
+          run: () => {
+            const next = !state.adminGodMode;
+            state = { ...state, adminGodMode: next };
+            sendAdminInvoke({ op: "set_invincible", invincible: next });
+            patchDom();
+          },
+        },
+        { label: "Full Heal (200 HP + 100 Armor)", run: () => sendAdminInvoke({ op: "set_health", health: 200, armor: 100 }) },
+        { label: "Give Cash ($50,000)", run: () => sendAdminInvoke({ op: "set_money", amount: 50000 }) },
+        { label: "Clear Wanted Level", run: () => sendAdminInvoke({ op: "set_wanted", level: 0 }) },
+        { label: "Max Character Stats", run: () => sendAdminInvoke({ op: "set_character_stats", max_health: 250, armour: 100, stamina_delta: 50, temperament: 0.9 }) },
+        { label: "← Back", run: () => goSubmenu("main") },
+      ];
+    case "world":
+      return [
+        { label: "Weather: Extra Sunny", run: () => sendAdminInvoke({ op: "set_weather", weather: "EXTRASUNNY" }) },
+        { label: "Weather: Clear", run: () => sendAdminInvoke({ op: "set_weather", weather: "CLEAR" }) },
+        { label: "Weather: Rain", run: () => sendAdminInvoke({ op: "set_weather", weather: "RAIN" }) },
+        { label: "Weather: Thunder", run: () => sendAdminInvoke({ op: "set_weather", weather: "THUNDER" }) },
+        { label: "Weather: Foggy", run: () => sendAdminInvoke({ op: "set_weather", weather: "FOGGY" }) },
+        { label: "Clock: Noon (12:00)", run: () => sendAdminInvoke({ op: "set_clock", hours: 12, minutes: 0, seconds: 0 }) },
+        { label: "Clock: Midnight (00:00)", run: () => sendAdminInvoke({ op: "set_clock", hours: 0, minutes: 0, seconds: 0 }) },
+        { label: "← Back", run: () => goSubmenu("main") },
+      ];
+    case "vehicles":
+      return [
+        { label: "Spawn Car", run: () => sendAdminInvoke({ op: "spawn_vehicle", model: "category:car" }) },
+        { label: "Spawn Motorcycle", run: () => sendAdminInvoke({ op: "spawn_vehicle", model: "category:bike" }) },
+        { label: "Spawn Bicycle", run: () => sendAdminInvoke({ op: "spawn_vehicle", model: "category:bicycle" }) },
+        { label: "Spawn Quadbike", run: () => sendAdminInvoke({ op: "spawn_vehicle", model: "category:quadbike" }) },
+        { label: "Spawn Boat", run: () => sendAdminInvoke({ op: "spawn_vehicle", model: "category:boat" }) },
+        { label: "Spawn Helicopter", run: () => sendAdminInvoke({ op: "spawn_vehicle", model: "category:heli" }) },
+        { label: "Spawn Plane", run: () => sendAdminInvoke({ op: "spawn_vehicle", model: "category:plane" }) },
+        { label: "Spawn Bus", run: () => sendAdminInvoke({ op: "spawn_vehicle", model: "category:bus" }) },
+        { label: "Delete Last Vehicle", right: "✕", run: () => sendAdminInvoke({ op: "delete_vehicle" }) },
+        { label: "← Back", run: () => goSubmenu("main") },
+      ];
+    case "weapons":
+      return [
+        { label: "Drop AK-47 on Ground", run: () => sendAdminInvoke({ op: "spawn_ground_weapon", weapon: "ak47" }) },
+        { label: "Drop Shotgun on Ground", run: () => sendAdminInvoke({ op: "spawn_ground_weapon", weapon: "shotgun" }) },
+        { label: "Drop RPG on Ground", run: () => sendAdminInvoke({ op: "spawn_ground_weapon", weapon: "rpg" }) },
+        { label: "Give AK-47 (250 ammo)", run: () => sendAdminInvoke({ op: "give_weapon", weapon: "ak47", ammo: 250 }) },
+        { label: "Give Shotgun (80 ammo)", run: () => sendAdminInvoke({ op: "give_weapon", weapon: "shotgun", ammo: 80 }) },
+        { label: "← Back", run: () => goSubmenu("main") },
+      ];
+    case "entities":
+      return [
+        { label: "Spawn Crowbar (Kit)", run: () => sendAdminInvoke({ op: "spawn_object", model: "crowbar", dynamic: true }) },
+        { label: "Spawn Parachute (Kit)", run: () => sendAdminInvoke({ op: "spawn_object", model: "parachute", dynamic: true }) },
+        { label: "Spawn Dynamic Ball Prop", run: () => sendAdminInvoke({ op: "spawn_object", model: "ball", dynamic: true }) },
+        { label: "Spawn Medkit Pickup", run: () => sendAdminInvoke({ op: "spawn_pickup", pickup: "health", amount: 100 }) },
+        { label: "Spawn Alligator", run: () => sendAdminInvoke({ op: "spawn_ped", species: "alligator" }) },
+        { label: "Spawn Dog", run: () => sendAdminInvoke({ op: "spawn_ped", species: "dog" }) },
+        { label: "Spawn Flamingo", run: () => sendAdminInvoke({ op: "spawn_ped", species: "flamingo" }) },
+        { label: "Clone Jason NPC", run: () => sendAdminInvoke({ op: "spawn_ped", species: "clone" }) },
+        { label: "← Back", run: () => goSubmenu("main") },
+      ];
+    case "relations":
+      return [
+        { label: "Jason ↔ Lucia Bond: MAX (100)", run: () => sendAdminInvoke({ op: "set_relationship", level: 100, state: 2 }) },
+        { label: "Jason ↔ Lucia Bond: Neutral (50)", run: () => sendAdminInvoke({ op: "set_relationship", level: 50, state: 1 }) },
+        { label: "← Back", run: () => goSubmenu("main") },
+      ];
+    case "spawns": {
+      const items: TrainerItem[] = [
+        {
+          label: "+ Сохранить локацию для спавна",
+          right: "SAVE",
+          run: () => {
+            const nameInput = document.getElementById("trainer-sp-name") as HTMLInputElement | null;
+            const label = nameInput?.value.trim() || `Custom Spawn #${state.adminSpawnPoints.length + 1}`;
+            const pos = state.character?.transform.position ?? null;
+            const hdg = state.character?.transform.heading ?? null;
+            sendAdminInvoke({
+              op: "save_spawn_point",
+              name: label,
+              category: "custom",
+              position: pos,
+              heading: hdg,
+            });
+            if (nameInput) nameInput.value = "";
+          },
+        },
+      ];
+      for (const sp of state.adminSpawnPoints) {
+        items.push({
+          label: `TP: ${sp.name}`,
+          right: `${sp.position.x.toFixed(0)}, ${sp.position.y.toFixed(0)}`,
+          run: () => sendAdminInvoke({ op: "teleport_to_spawn_point", id: sp.id }),
+        });
+      }
+      items.push({ label: "← Back", run: () => goSubmenu("main") });
+      return items;
+    }
+  }
+}
+
+function patchAdminTrainer(): void {
+  const host = document.getElementById("admin-trainer-host");
+  if (!host) return;
+  // STRICT LAYER-1 GATE: never render anything in DOM if not server-verified admin!
+  if (!state.isAdmin) {
+    host.innerHTML = "";
+    return;
+  }
+  if (!state.adminMenuOpen) {
+    host.innerHTML = `<div class="trainer-pill" id="trainer-open-pill">[F4] SIXM ADMIN</div>`;
+    document.getElementById("trainer-open-pill")?.addEventListener("click", () => {
+      state = { ...state, adminMenuOpen: true };
+      sendAdminInvoke({ op: "refresh_admin_state" });
+      patchDom();
+    });
+    return;
+  }
+
+  const items = getAdminMenuItems();
+  const sel = Math.min(state.adminSelectedIndex, Math.max(0, items.length - 1));
+  const targetPlayer = state.adminPlayers.find((p) => p.session_id === state.adminTargetSessionId);
+  const targetLabel = targetPlayer ? `${targetPlayer.display_name} (@${targetPlayer.username})` : "Self (Current Player)";
+  const subTitle = state.adminSubmenu.toUpperCase();
+
+  const spawnInputHtml =
+    state.adminSubmenu === "spawns"
+      ? `<div class="trainer-sp-input"><input id="trainer-sp-name" type="text" placeholder="Spawn label (optional)..." /></div>`
+      : "";
+
+  const rowsHtml = items
+    .map(
+      (it, idx) => `
+      <div class="trainer-row ${idx === sel ? "selected" : ""}" data-trainer-idx="${idx}">
+        <span>${escapeHtml(it.label)}</span>
+        <span class="trainer-right">${escapeHtml(it.right ?? "")}</span>
+      </div>`
+    )
+    .join("");
+
+  const noticeHtml = state.adminNotice
+    ? `<div class="trainer-notice">${escapeHtml(state.adminNotice)}</div>`
+    : "";
+
+  host.innerHTML = `
+    <aside class="gta-trainer" id="admin-trainer" aria-label="GTA V Style Admin Trainer">
+      <div class="trainer-banner">
+        <div class="trainer-title">SIXM ADMIN</div>
+        <div class="trainer-sub"><span>${subTitle}</span><span>${sel + 1} / ${items.length}</span></div>
+      </div>
+      <div class="trainer-target" id="trainer-target-cycle" title="Click or press Left/Right to change target player">
+        <span>◄ TARGET: ${escapeHtml(targetLabel)} ►</span>
+      </div>
+      ${spawnInputHtml}
+      <div class="trainer-list">${rowsHtml}</div>
+      ${noticeHtml}
+      <div class="trainer-footer">F4 Toggle · ↑↓ Nav · ←→ Player · Enter Select · Backspace Back</div>
+    </aside>
+  `;
+
+  document.getElementById("trainer-target-cycle")?.addEventListener("click", () => cycleAdminTarget(1));
+  host.querySelectorAll<HTMLElement>("[data-trainer-idx]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const idx = Number(el.dataset.trainerIdx);
+      state = { ...state, adminSelectedIndex: idx };
+      items[idx]?.run();
+    });
+  });
+}
+
 function patchDom(): void {
   if (!mounted) mountShell();
+  patchAdminTrainer();
 
   const statusBadge = document.getElementById("nui-status-badge");
   if (statusBadge) statusBadge.textContent = state.connected ? "ONLINE" : "OFFLINE";

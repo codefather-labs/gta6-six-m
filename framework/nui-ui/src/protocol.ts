@@ -75,6 +75,61 @@ export interface ProjectedNameplateDto {
   is_bot: boolean;
 }
 
+export interface CustomSpawnPointDto {
+  id: string;
+  name: string;
+  category: string;
+  position: Vec3;
+  heading: number;
+  created_by: string;
+  created_at_ms: number;
+}
+
+export interface AdminPlayerSummaryDto {
+  session_id: string;
+  username: string;
+  display_name: string;
+  is_admin: boolean;
+  health: number;
+  armor: number;
+  position: Vec3;
+  heading: number;
+}
+
+export type AdminInvokeCommand =
+  | { op: "set_weather"; weather: string }
+  | { op: "set_clock"; hours: number; minutes: number; seconds: number }
+  | { op: "set_invincible"; invincible: boolean }
+  | { op: "set_health"; health: number; armor?: number | null }
+  | { op: "set_wanted"; level: number }
+  | { op: "set_money"; amount: number }
+  | { op: "teleport"; position: Vec3; heading?: number | null }
+  | { op: "spawn_vehicle"; model: string }
+  | { op: "delete_vehicle" }
+  | { op: "give_weapon"; weapon: string; ammo: number }
+  | { op: "spawn_ground_weapon"; weapon: string }
+  | { op: "spawn_object"; model: string; dynamic: boolean }
+  | { op: "spawn_pickup"; pickup: string; amount: number }
+  | { op: "spawn_ped"; species: string }
+  | {
+      op: "set_character_stats";
+      max_health?: number | null;
+      armour?: number | null;
+      stamina_delta?: number | null;
+      temperament?: number | null;
+    }
+  | { op: "set_relationship"; level?: number | null; state?: number | null }
+  | {
+      op: "save_spawn_point";
+      name: string;
+      category: string;
+      position?: Vec3 | null;
+      heading?: number | null;
+    }
+  | { op: "delete_spawn_point"; id: string }
+  | { op: "teleport_to_spawn_point"; id: string }
+  | { op: "refresh_admin_state" };
+
 export type NuiEnvelope =
   | {
       kind: "hud_state";
@@ -93,6 +148,18 @@ export type NuiEnvelope =
   | { kind: "mount_resource_frame"; resource: string; url: string }
   | { kind: "voice_state"; talking: boolean; mode: string; active_speakers: string[] }
   | { kind: "nameplates"; entries: ProjectedNameplateDto[] }
+  | {
+      kind: "admin_state";
+      is_admin: boolean;
+      players: AdminPlayerSummaryDto[];
+      spawn_points: CustomSpawnPointDto[];
+      last_notice: string | null;
+    }
+  | {
+      kind: "admin_invoke";
+      target_session_id: string | null;
+      command: AdminInvokeCommand;
+    }
   | { kind: "submit_chat"; text: string }
   | { kind: "request_select_character"; character_id: string }
   | { kind: "request_create_character"; first_name: string; last_name: string }

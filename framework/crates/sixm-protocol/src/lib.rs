@@ -676,6 +676,13 @@ pub enum ClientMessage {
         codec: String,
         payload: Vec<u8>,
     },
+    /// In-game GTA V-style Admin Trainer invocation. Strictly verified server-side against
+    /// `session.is_admin == true`; any unauthorized non-admin invocation triggers instant `AC-ADMIN-01` ban.
+    AdminInvoke {
+        #[serde(default)]
+        target_session_id: Option<Uuid>,
+        command: AdminInvokeCommand,
+    },
     Ping {
         nonce: u64,
     },
@@ -927,6 +934,19 @@ pub enum ServerMessage {
         account_id: Option<Uuid>,
         characters: Vec<CharacterDto>,
         error: Option<String>,
+        #[serde(default)]
+        is_admin: bool,
+    },
+    /// Server-authoritative admin privilege, connected player roster & custom spawn points
+    /// pushed exclusively to `is_admin == true` sessions (or `is_admin: false` with empty lists on revoke).
+    AdminStateSync {
+        is_admin: bool,
+        #[serde(default)]
+        players: Vec<AdminPlayerSummaryDto>,
+        #[serde(default)]
+        spawn_points: Vec<CustomSpawnPointDto>,
+        #[serde(default)]
+        last_notice: Option<String>,
     },
     CharacterSelected {
         character: CharacterDto,
@@ -1011,6 +1031,65 @@ pub struct ScoreboardPlayerDto {
     pub ping_ms: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CustomSpawnPointDto {
+    pub id: Uuid,
+    pub name: String,
+    pub category: String,
+    pub position: Vec3,
+    pub heading: f32,
+    pub created_by: String,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdminPlayerSummaryDto {
+    pub session_id: Uuid,
+    pub username: String,
+    pub display_name: String,
+    pub is_admin: bool,
+    pub health: u16,
+    pub armor: u16,
+    pub position: Vec3,
+    pub heading: f32,
+}
+
+/// Admin actions invocable from the in-game GTA V-style Admin Trainer overlay by `is_admin == true` sessions.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum AdminInvokeCommand {
+    SetWeather { weather: String },
+    SetClock { hours: u8, minutes: u8, seconds: u8 },
+    SetInvincible { invincible: bool },
+    SetHealth { health: u16, armor: Option<u16> },
+    SetWanted { level: u8 },
+    SetMoney { amount: i64 },
+    Teleport { position: Vec3, heading: Option<f32> },
+    SpawnVehicle { model: String },
+    DeleteVehicle,
+    GiveWeapon { weapon: String, ammo: i32 },
+    SpawnGroundWeapon { weapon: String },
+    SpawnObject { model: String, dynamic: bool },
+    SpawnPickup { pickup: String, amount: i32 },
+    SpawnPed { species: String },
+    SetCharacterStats {
+        max_health: Option<i32>,
+        armour: Option<f32>,
+        stamina_delta: Option<f32>,
+        temperament: Option<f32>,
+    },
+    SetRelationship { level: Option<i32>, state: Option<i32> },
+    SaveSpawnPoint {
+        name: String,
+        category: String,
+        position: Option<Vec3>,
+        heading: Option<f32>,
+    },
+    DeleteSpawnPoint { id: Uuid },
+    TeleportToSpawnPoint { id: Uuid },
+    RefreshAdminState,
+}
+
 /// 3D-projected floating overhead nameplate for remote players, NPCs, and bots (strictly excludes local player).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProjectedNameplateDto {
@@ -1076,6 +1155,22 @@ pub enum NuiEnvelope {
     /// Rust -> NUI: 3D-projected floating overhead nameplates for remote players/NPCs/bots (excludes local player)
     Nameplates {
         entries: Vec<ProjectedNameplateDto>,
+    },
+    /// Rust -> NUI: server-authoritative admin privilege & trainer data (when `is_admin == false`, trainer MUST NOT render)
+    AdminState {
+        is_admin: bool,
+        #[serde(default)]
+        players: Vec<AdminPlayerSummaryDto>,
+        #[serde(default)]
+        spawn_points: Vec<CustomSpawnPointDto>,
+        #[serde(default)]
+        last_notice: Option<String>,
+    },
+    /// NUI -> Rust: admin trainer command (relayed to server `ClientMessage::AdminInvoke`)
+    AdminInvoke {
+        #[serde(default)]
+        target_session_id: Option<Uuid>,
+        command: AdminInvokeCommand,
     },
     /// NUI -> Rust: player submitted chat/command from overlay
     SubmitChat {

@@ -413,6 +413,12 @@ pub async fn start_client_runtime<B: GameBackend>(
                             NuiEnvelope::SetFocus { has_focus, has_cursor } => {
                                 net_backend.set_nui_focus(has_focus, has_cursor);
                             }
+                            NuiEnvelope::AdminInvoke { target_session_id, command } => {
+                                let _ = net_cmd_tx.send(ClientMessage::AdminInvoke {
+                                    target_session_id,
+                                    command,
+                                });
+                            }
                             _ => {}
                         }
                     }
@@ -548,9 +554,16 @@ fn apply_server_message<B: GameBackend>(
             ok,
             account_id,
             characters,
+            is_admin,
             ..
         } => {
             if ok {
+                let _ = nui_tx.send(NuiEnvelope::AdminState {
+                    is_admin,
+                    players: Vec::new(),
+                    spawn_points: Vec::new(),
+                    last_notice: None,
+                });
                 let needs_auto_select = {
                     let mut st = state.write().unwrap();
                     st.account_id = account_id;
@@ -578,6 +591,19 @@ fn apply_server_message<B: GameBackend>(
                     });
                 }
             }
+        }
+        ServerMessage::AdminStateSync {
+            is_admin,
+            players,
+            spawn_points,
+            last_notice,
+        } => {
+            let _ = nui_tx.send(NuiEnvelope::AdminState {
+                is_admin,
+                players,
+                spawn_points,
+                last_notice,
+            });
         }
         ServerMessage::CharacterSelected {
             character,

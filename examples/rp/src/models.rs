@@ -7,6 +7,21 @@ pub struct Account {
     pub id: Uuid,
     pub username: String,
     pub created_at_ms: i64,
+    #[serde(default)]
+    pub is_admin: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CustomSpawnPoint {
+    pub id: Uuid,
+    pub name: String,
+    pub category: String,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub heading: f32,
+    pub created_by: String,
+    pub created_at_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

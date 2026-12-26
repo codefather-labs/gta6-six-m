@@ -81,6 +81,7 @@ pub fn anticheat_rule_catalog() -> Vec<AntiCheatRuleSpec> {
         AntiCheatRuleSpec { id: "AC-ASSET-01", category: "assets", score: 100, description: "Client attempts unconfirmed property/business/garage/vehicle ownership mutation" },
         AntiCheatRuleSpec { id: "AC-RATE-01", category: "network", score: 35, description: "GameEvent/ResourceEvent flood > 60 packets/sec" },
         AntiCheatRuleSpec { id: "AC-SPOOF-01", category: "integrity", score: 100, description: "Client spoofs reserved server-only GameEvent or ResourceEvent namespace" },
+        AntiCheatRuleSpec { id: "AC-ADMIN-01", category: "integrity", score: 100, description: "Unauthorized non-admin player attempted to invoke server admin WS command or API" },
     ]
 }
 
@@ -181,6 +182,13 @@ pub enum AntiCheatSignal {
         session_id: Uuid,
         rule_id: &'static str,
         evidence: String,
+        received_at_ms: i64,
+    },
+    UnauthorizedAdminAttempt {
+        session_id: Uuid,
+        account_id: Option<Uuid>,
+        username: Option<String>,
+        action: String,
         received_at_ms: i64,
     },
     AuthorizedGrant {
@@ -658,6 +666,32 @@ fn process_signal(
                 rule_id,
                 100,
                 evidence,
+                received_at_ms,
+            )
+        }
+        AntiCheatSignal::UnauthorizedAdminAttempt {
+            session_id,
+            account_id,
+            username,
+            action,
+            received_at_ms,
+        } => {
+            let st = sessions.entry(session_id).or_default();
+            if st.account_id.is_none() {
+                st.account_id = account_id;
+            }
+            if st.username.is_none() {
+                st.username = username;
+            }
+            add_violation(
+                config,
+                audit_log,
+                bans,
+                session_id,
+                st,
+                "AC-ADMIN-01",
+                100,
+                format!("non-admin attempted unauthorized admin invoke: {action}"),
                 received_at_ms,
             )
         }

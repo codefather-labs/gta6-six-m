@@ -60,6 +60,8 @@ pub struct ServerConfig {
     pub admin_token: Option<String>,
     /// CON-7: When true, `/api/admin/*` refuses requests unless `admin_token` is set & matched.
     pub require_admin_auth: bool,
+    /// Server-authoritative list of usernames automatically granted `is_admin = true` on login (`SIXM_ADMIN_USERS` CSV or `admin_usernames` in `server.toml`).
+    pub admin_usernames: Vec<String>,
 }
 
 impl Default for ServerConfig {
@@ -95,6 +97,7 @@ impl Default for ServerConfig {
             callback_url: None,
             admin_token: None,
             require_admin_auth: false,
+            admin_usernames: Vec::new(),
         }
     }
 }
@@ -193,6 +196,13 @@ impl ServerConfig {
                     if let Some(m) = AmbientSyncMode::from_str_opt(&val) {
                         self.ambient_sync_mode = m;
                     }
+                }
+                "admin_usernames" => {
+                    self.admin_usernames = val
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
                 }
                 _ => {}
             }
@@ -313,6 +323,13 @@ impl ServerConfig {
             cfg.default_spawn = Vec3 { x, y, z };
         }
         cfg.debug_mode = std::env::var("MULTITOOL_DEBUG_MODE").unwrap_or_default() == "1";
+        if let Ok(v) = std::env::var("SIXM_ADMIN_USERS") {
+            for u in v.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                if !cfg.admin_usernames.iter().any(|x| x.eq_ignore_ascii_case(u)) {
+                    cfg.admin_usernames.push(u.to_string());
+                }
+            }
+        }
         cfg.step_debug =
             cfg.debug_mode && std::env::var("MULTITOOL_STEP_DEBUG").unwrap_or_default() == "1";
         if let Ok(v) = std::env::var("MULTITOOL_DEBUG_TOKEN") {

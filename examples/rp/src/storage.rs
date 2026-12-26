@@ -1,5 +1,7 @@
 use crate::error::DomainError;
-use crate::models::{Account, Character, CurrencyKind, Inventory, InventoryItem, LedgerEntry};
+use crate::models::{
+    Account, Character, CurrencyKind, CustomSpawnPoint, Inventory, InventoryItem, LedgerEntry,
+};
 use sixm_protocol::{EntityTransform, Vec3};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
@@ -175,6 +177,26 @@ pub trait StoragePort: Send + Sync {
     fn load_all_phone_sms(&self) -> Result<Vec<PersistedPhoneSmsRow>, DomainError> {
         Ok(Vec::new())
     }
+
+    fn set_account_admin(&self, _username: &str, _is_admin: bool) -> Result<Option<Account>, DomainError> {
+        Ok(None)
+    }
+
+    fn list_accounts(&self) -> Result<Vec<Account>, DomainError> {
+        Ok(Vec::new())
+    }
+
+    fn save_spawn_point(&self, _sp: &CustomSpawnPoint) -> Result<(), DomainError> {
+        Ok(())
+    }
+
+    fn list_spawn_points(&self) -> Result<Vec<CustomSpawnPoint>, DomainError> {
+        Ok(Vec::new())
+    }
+
+    fn delete_spawn_point(&self, _id: Uuid) -> Result<bool, DomainError> {
+        Ok(false)
+    }
 }
 
 pub struct SqliteStorage {
@@ -219,7 +241,8 @@ impl SqliteStorage {
             CREATE TABLE IF NOT EXISTS accounts (
                 id TEXT PRIMARY KEY,
                 username TEXT NOT NULL UNIQUE,
-                created_at_ms INTEGER NOT NULL
+                created_at_ms INTEGER NOT NULL,
+                is_admin INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS characters (
                 id TEXT PRIMARY KEY,
@@ -314,9 +337,25 @@ impl SqliteStorage {
                 body TEXT NOT NULL,
                 timestamp_ms INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS custom_spawn_points (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                category TEXT NOT NULL,
+                x REAL NOT NULL,
+                y REAL NOT NULL,
+                z REAL NOT NULL,
+                heading REAL NOT NULL,
+                created_by TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL
+            );
             ",
         )
         .map_err(|e| DomainError::Storage(e.to_string()))?;
+        // Migration-safe for existing databases created prior to `accounts.is_admin`.
+        let _ = conn.execute(
+            "ALTER TABLE accounts ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
         Ok(())
     }
 
@@ -393,14 +432,16 @@ impl StoragePort for SqliteStorage {
         let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
         if let Some(acc) = conn
             .query_row(
-                "SELECT id, username, created_at_ms FROM accounts WHERE username = ?1",
+                "SELECT id, username, created_at_ms, is_admin FROM accounts WHERE username = ?1",
                 params![username],
                 |r| {
                     let id_str: String = r.get(0)?;
+                    let is_admin_int: i64 = r.get(3).unwrap_or(0);
                     Ok(Account {
                         id: Uuid::parse_str(&id_str).unwrap_or_default(),
                         username: r.get(1)?,
                         created_at_ms: r.get(2)?,
+                        is_admin: is_admin_int != 0,
                     })
                 },
             )
@@ -414,9 +455,10 @@ impl StoragePort for SqliteStorage {
             id: Uuid::new_v4(),
             username: username.to_string(),
             created_at_ms: now_ms,
+            is_admin: false,
         };
         conn.execute(
-            "INSERT INTO accounts (id, username, created_at_ms) VALUES (?1, ?2, ?3)",
+            "INSERT INTO accounts (id, username, created_at_ms, is_admin) VALUES (?1, ?2, ?3, 0)",
             params![acc.id.to_string(), &acc.username, acc.created_at_ms],
         )
         .map_err(|e| DomainError::Storage(e.to_string()))?;
@@ -1014,5 +1056,119 @@ impl StoragePort for SqliteStorage {
             out.push(row.map_err(|e| DomainError::Storage(e.to_string()))?);
         }
         Ok(out)
+    }
+
+    fn set_account_admin(&self, username: &str, is_admin: bool) -> Result<Option<Account>, DomainError> {
+        let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        let flag = if is_admin { 1i64 } else { 0i64 };
+        let updated = conn
+            .execute(
+                "UPDATE accounts SET is_admin = ?1 WHERE LOWER(username) = LOWER(?2)",
+                params![flag, username],
+            )
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        if updated == 0 {
+            return Ok(None);
+        }
+        conn.query_row(
+            "SELECT id, username, created_at_ms, is_admin FROM accounts WHERE LOWER(username) = LOWER(?1)",
+            params![username],
+            |r| {
+                let id_str: String = r.get(0)?;
+                let is_admin_int: i64 = r.get(3).unwrap_or(0);
+                Ok(Account {
+                    id: Uuid::parse_str(&id_str).unwrap_or_default(),
+                    username: r.get(1)?,
+                    created_at_ms: r.get(2)?,
+                    is_admin: is_admin_int != 0,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| DomainError::Storage(e.to_string()))
+    }
+
+    fn list_accounts(&self) -> Result<Vec<Account>, DomainError> {
+        let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        let mut stmt = conn
+            .prepare("SELECT id, username, created_at_ms, is_admin FROM accounts ORDER BY created_at_ms ASC")
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |r| {
+                let id_str: String = r.get(0)?;
+                let is_admin_int: i64 = r.get(3).unwrap_or(0);
+                Ok(Account {
+                    id: Uuid::parse_str(&id_str).unwrap_or_default(),
+                    username: r.get(1)?,
+                    created_at_ms: r.get(2)?,
+                    is_admin: is_admin_int != 0,
+                })
+            })
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| DomainError::Storage(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    fn save_spawn_point(&self, sp: &CustomSpawnPoint) -> Result<(), DomainError> {
+        let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        conn.execute(
+            "INSERT OR REPLACE INTO custom_spawn_points (id, name, category, x, y, z, heading, created_by, created_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                sp.id.to_string(),
+                sp.name,
+                sp.category,
+                sp.x,
+                sp.y,
+                sp.z,
+                sp.heading,
+                sp.created_by,
+                sp.created_at_ms
+            ],
+        )
+        .map_err(|e| DomainError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    fn list_spawn_points(&self) -> Result<Vec<CustomSpawnPoint>, DomainError> {
+        let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        let mut stmt = conn
+            .prepare("SELECT id, name, category, x, y, z, heading, created_by, created_at_ms FROM custom_spawn_points ORDER BY created_at_ms ASC")
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |r| {
+                let id_str: String = r.get(0)?;
+                Ok(CustomSpawnPoint {
+                    id: Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::new_v4()),
+                    name: r.get(1)?,
+                    category: r.get(2)?,
+                    x: r.get(3)?,
+                    y: r.get(4)?,
+                    z: r.get(5)?,
+                    heading: r.get(6)?,
+                    created_by: r.get(7)?,
+                    created_at_ms: r.get(8)?,
+                })
+            })
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| DomainError::Storage(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    fn delete_spawn_point(&self, id: Uuid) -> Result<bool, DomainError> {
+        let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        let removed = conn
+            .execute(
+                "DELETE FROM custom_spawn_points WHERE id = ?1",
+                params![id.to_string()],
+            )
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        Ok(removed > 0)
     }
 }

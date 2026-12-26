@@ -2,7 +2,23 @@
 
 All `/api/admin/*` endpoints live **strictly on `sixm-server`** (default `http://127.0.0.1:7777`) behind Bearer token authentication (`SIXM_ADMIN_TOKEN`). Per **CON-7**, end-user client binaries (`sixm-desktop`, `sixm-launcher`, `nui-ui`, `sixm-adapter-vodka`) never expose, proxy, or embed admin credentials or admin routes.
 
-A dedicated server-only **Admin Web Dashboard** exposing every endpoint below with interactive controls is scheduled separately in journal `#163`.
+A dedicated server-only **Admin Web Dashboard** exposing every endpoint below with interactive controls is served directly by `sixm-server` at `GET /admin` (and `GET /admin/`).
+
+## Two-Layer Zero-Trust In-Game Admin Security (`CON-7` Amendment + `AC-ADMIN-01`)
+1. **Layer 1 (Client Rendering Gate):** `accounts.is_admin` (SQLite, default `false`, configurable via `server.toml` `admin_usernames`, `SIXM_ADMIN_USERS`, or `POST /api/admin/accounts/role`) is sent in `ServerMessage::AuthResult`. The GTA V-style in-game Admin Trainer Overlay (`nui-ui`) is **never rendered** when `is_admin == false`.
+2. **Layer 2 (Server Enforcement + Instant Auto-Ban):** Every `ClientMessage::AdminInvoke` arriving over WebSocket is verified against `session.is_admin == true`. Any non-admin attempting to invoke it is **immediately banned** (`AC-ADMIN-01`, score 100, persisted in SQLite `bans`), disconnected via `kick_tx`, and rejected on reconnect.
+
+## Custom Spawn Points & Account Roles
+
+| Method & Path | Purpose |
+|---|---|
+| `GET /admin` | Server-only Admin Web Dashboard HTML (per-player & global control of all `/api/admin/*` endpoints) |
+| `GET /api/admin/spawn-points` | List all server custom spawn points persisted in SQLite (`custom_spawn_points`) |
+| `POST /api/admin/spawn-points` | Save a custom spawn point (captures target player's live `(x, y, z, heading)` or explicit coords) |
+| `DELETE /api/admin/spawn-points/{id}` | Delete a saved custom spawn point by UUID |
+| `GET /api/spawn-points` | Public read-only list of server custom spawn points |
+| `GET /api/admin/accounts` | List registered accounts (`is_admin`) and online player summaries |
+| `POST /api/admin/accounts/role` | Grant or revoke `is_admin` for `{ "username": "...", "is_admin": true/false }` with live session sync |
 
 ## Authentication
 

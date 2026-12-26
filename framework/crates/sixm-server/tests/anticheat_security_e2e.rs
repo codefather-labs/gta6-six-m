@@ -417,7 +417,7 @@ async fn con8_async_anticheat_and_dynamic_key_rotation_attack_simulation_e2e() {
         .json()
         .await
         .unwrap();
-    assert_eq!(rules["count"], 12);
+    assert_eq!(rules["count"], 13);
 
     let violations: serde_json::Value = http
         .get(format!("{base}/api/admin/anticheat/violations"))

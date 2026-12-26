@@ -1,12 +1,24 @@
 import type {
+  AdminPlayerSummaryDto,
   CharacterDto,
   ChatMessage,
+  CustomSpawnPointDto,
   InventoryDto,
   KillFeedEntry,
   NuiEnvelope,
   ProjectedNameplateDto,
   ScoreboardPlayerDto,
 } from "./protocol";
+
+export type AdminSubmenu =
+  | "main"
+  | "player"
+  | "world"
+  | "vehicles"
+  | "weapons"
+  | "entities"
+  | "relations"
+  | "spawns";
 
 export interface NuiViewState {
   connected: boolean;
@@ -28,6 +40,16 @@ export interface NuiViewState {
   inventoryOpen: boolean;
   debugOpen: boolean;
   ipcLog: string[];
+  /** Server-authoritative Layer-1 gate: when false, Admin Trainer DOM is never rendered. */
+  isAdmin: boolean;
+  adminMenuOpen: boolean;
+  adminSubmenu: AdminSubmenu;
+  adminSelectedIndex: number;
+  adminTargetSessionId: string | null;
+  adminPlayers: AdminPlayerSummaryDto[];
+  adminSpawnPoints: CustomSpawnPointDto[];
+  adminNotice: string | null;
+  adminGodMode: boolean;
 }
 
 export function initialNuiState(): NuiViewState {
@@ -51,6 +73,15 @@ export function initialNuiState(): NuiViewState {
     inventoryOpen: false,
     debugOpen: false,
     ipcLog: [],
+    isAdmin: false,
+    adminMenuOpen: false,
+    adminSubmenu: "main",
+    adminSelectedIndex: 0,
+    adminTargetSessionId: null,
+    adminPlayers: [],
+    adminSpawnPoints: [],
+    adminNotice: null,
+    adminGodMode: false,
   };
 }
 
@@ -132,6 +163,19 @@ export function reduceNuiState(state: NuiViewState, msg: NuiEnvelope): NuiViewSt
         nameplates: msg.entries,
         ipcLog: nextLog,
       };
+    case "admin_state": {
+      const grantedNow = !state.isAdmin && msg.is_admin;
+      return {
+        ...state,
+        isAdmin: msg.is_admin,
+        // Render trainer immediately when admin logs in; forcibly close & wipe if revoked
+        adminMenuOpen: msg.is_admin ? (grantedNow ? true : state.adminMenuOpen) : false,
+        adminPlayers: msg.is_admin ? msg.players : [],
+        adminSpawnPoints: msg.is_admin ? msg.spawn_points : [],
+        adminNotice: msg.is_admin ? (msg.last_notice ?? state.adminNotice) : null,
+        ipcLog: nextLog,
+      };
+    }
     default:
       return {
         ...state,

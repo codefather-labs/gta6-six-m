@@ -79,6 +79,7 @@ pub struct ConnectedSession {
     pub session_id: Uuid,
     pub account_id: Option<Uuid>,
     pub username: Option<String>,
+    pub is_admin: bool,
     pub character_id: Option<Uuid>,
     pub display_name: Option<String>,
     pub transform: EntityTransform,
@@ -626,6 +627,7 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                         account_id: None,
                         characters: vec![],
                         error: Some("authentication token required".into()),
+                        is_admin: false,
                     });
                     return;
                 }
@@ -636,6 +638,7 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                         account_id: None,
                         characters: vec![],
                         error: Some(format!("BANNED: {} ({})", ban.reason, ban.rule_id)),
+                        is_admin: false,
                     });
                     if let Some(s) = self.sessions.read().unwrap().get(&session_id) {
                         if let Ok(mut k) = s.kick_tx.lock() {
@@ -654,11 +657,12 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                         account_id: None,
                         characters: vec![],
                         error: Some("invalid or expired session token (login via /api/auth/login)".into()),
+                        is_admin: false,
                     });
                     return;
                 }
                 match self.domain.authenticate_or_register(&username) {
-                    Ok(acc) => {
+                    Ok(mut acc) => {
                         if let Some(ban) =
                             self.bans.find_active_ban(Some(acc.id), Some(&username), now_ms)
                         {
@@ -667,9 +671,21 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                                 account_id: None,
                                 characters: vec![],
                                 error: Some(format!("BANNED: {} ({})", ban.reason, ban.rule_id)),
+                                is_admin: false,
                             });
                             return;
                         }
+                        if !acc.is_admin
+                            && self
+                                .config
+                                .admin_usernames
+                                .iter()
+                                .any(|u| u.eq_ignore_ascii_case(&username))
+                        {
+                            acc.is_admin = true;
+                            let _ = self.domain.storage().set_account_admin(&username, true);
+                        }
+                        let is_admin = acc.is_admin;
                         // P0: Single-session exclusivity per account_id — kick any older duplicate session
                         let dup_kicks: Vec<(BoundedSessionTx, Arc<Mutex<Option<oneshot::Sender<String>>>>)> = {
                             let sessions = self.sessions.read().unwrap();
@@ -700,6 +716,7 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                         if let Some(s) = self.sessions.write().unwrap().get_mut(&session_id) {
                             s.account_id = Some(acc.id);
                             s.username = Some(username.clone());
+                            s.is_admin = is_admin;
                         }
                         self.emit_anticheat(AntiCheatSignal::SessionAuthenticated {
                             session_id,
@@ -711,7 +728,11 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                             account_id: Some(acc.id),
                             characters: chars,
                             error: None,
+                            is_admin,
                         });
+                        if is_admin {
+                            self.push_admin_state_to(session_id, None);
+                        }
                     }
                     Err(e) => {
                         let _ = tx.send(ServerMessage::AuthResult {
@@ -719,6 +740,7 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                             account_id: None,
                             characters: vec![],
                             error: Some(e.to_string()),
+                            is_admin: false,
                         });
                     }
                 }
@@ -749,11 +771,19 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                             .into_iter()
                             .map(|c| c.to_dto())
                             .collect();
+                        let is_admin = self
+                            .sessions
+                            .read()
+                            .unwrap()
+                            .get(&session_id)
+                            .map(|s| s.is_admin)
+                            .unwrap_or(false);
                         let _ = tx.send(ServerMessage::AuthResult {
                             ok: true,
                             account_id: Some(acc_id),
                             characters: chars,
                             error: None,
+                            is_admin,
                         });
                     }
                     Err(e) => {
@@ -1629,6 +1659,12 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                     }
                 }
             }
+            ClientMessage::AdminInvoke {
+                target_session_id,
+                command,
+            } => {
+                self.handle_client_admin_invoke(session_id, target_session_id, command);
+            }
             ClientMessage::Ping { nonce } => {
                 let _ = tx.send(ServerMessage::Pong {
                     nonce,
@@ -1652,6 +1688,592 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                 account_id: None,
                 character_id: None,
             }
+        }
+    }
+
+    pub fn admin_players_snapshot(&self) -> Vec<sixm_protocol::AdminPlayerSummaryDto> {
+        let sessions = self.sessions.read().unwrap();
+        let mut out: Vec<_> = sessions
+            .values()
+            .map(|s| sixm_protocol::AdminPlayerSummaryDto {
+                session_id: s.session_id,
+                username: s.username.clone().unwrap_or_else(|| "guest".into()),
+                display_name: s
+                    .display_name
+                    .clone()
+                    .or_else(|| s.username.clone())
+                    .unwrap_or_else(|| s.session_id.to_string()),
+                is_admin: s.is_admin,
+                health: s.health,
+                armor: s.armor,
+                position: s.transform.position,
+                heading: s.transform.heading,
+            })
+            .collect();
+        out.sort_by(|a, b| a.display_name.cmp(&b.display_name));
+        out
+    }
+
+    pub fn spawn_points_dto_list(&self) -> Vec<sixm_protocol::CustomSpawnPointDto> {
+        self.domain
+            .storage()
+            .list_spawn_points()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|sp| sixm_protocol::CustomSpawnPointDto {
+                id: sp.id,
+                name: sp.name,
+                category: sp.category,
+                position: Vec3 {
+                    x: sp.x,
+                    y: sp.y,
+                    z: sp.z,
+                },
+                heading: sp.heading,
+                created_by: sp.created_by,
+                created_at_ms: sp.created_at_ms,
+            })
+            .collect()
+    }
+
+    pub fn push_admin_state_to(&self, session_id: Uuid, last_notice: Option<String>) {
+        let (is_admin, tx) = {
+            let sessions = self.sessions.read().unwrap();
+            let Some(s) = sessions.get(&session_id) else {
+                return;
+            };
+            (s.is_admin, s.tx.clone())
+        };
+        if is_admin {
+            let _ = tx.send(ServerMessage::AdminStateSync {
+                is_admin: true,
+                players: self.admin_players_snapshot(),
+                spawn_points: self.spawn_points_dto_list(),
+                last_notice,
+            });
+        } else {
+            let _ = tx.send(ServerMessage::AdminStateSync {
+                is_admin: false,
+                players: Vec::new(),
+                spawn_points: Vec::new(),
+                last_notice: None,
+            });
+        }
+    }
+
+    pub fn broadcast_admin_state(&self, last_notice: Option<String>) {
+        let players = self.admin_players_snapshot();
+        let spawn_points = self.spawn_points_dto_list();
+        let admin_txs: Vec<BoundedSessionTx> = {
+            let sessions = self.sessions.read().unwrap();
+            sessions
+                .values()
+                .filter(|s| s.is_admin)
+                .map(|s| s.tx.clone())
+                .collect()
+        };
+        for tx in admin_txs {
+            let _ = tx.send(ServerMessage::AdminStateSync {
+                is_admin: true,
+                players: players.clone(),
+                spawn_points: spawn_points.clone(),
+                last_notice: last_notice.clone(),
+            });
+        }
+    }
+
+    /// Two-Layer Zero-Trust Admin Enforcement for in-game `ClientMessage::AdminInvoke`:
+    /// - If `session.is_admin != true`: IMMEDIATELY ban (`AC-ADMIN-01`), disconnect WS, and block reconnect.
+    /// - If `session.is_admin == true`: dispatch the admin action to `target_session_id` (or self) and sync state.
+    pub fn handle_client_admin_invoke(
+        &self,
+        session_id: Uuid,
+        target_session_id: Option<Uuid>,
+        command: sixm_protocol::AdminInvokeCommand,
+    ) {
+        let (is_admin, account_id, username, self_pos, self_heading) = {
+            let sessions = self.sessions.read().unwrap();
+            match sessions.get(&session_id) {
+                Some(s) => (
+                    s.is_admin,
+                    s.account_id,
+                    s.username.clone(),
+                    s.transform.position,
+                    s.transform.heading,
+                ),
+                None => return,
+            }
+        };
+
+        let now_ms = Utc::now().timestamp_millis();
+        if !is_admin {
+            let action_desc = format!("{command:?}");
+            let ban = BanRecord {
+                ban_id: Uuid::new_v4(),
+                session_id: Some(session_id),
+                account_id,
+                username: username.clone(),
+                rule_id: "AC-ADMIN-01".into(),
+                reason: "Unauthorized non-admin attempted to invoke admin command".into(),
+                score: 100,
+                evidence: format!("ClientMessage::AdminInvoke({action_desc})"),
+                banned_at_ms: now_ms,
+                expires_at_ms: None,
+            };
+            self.bans.add_ban(ban.clone());
+            self.emit_anticheat(AntiCheatSignal::UnauthorizedAdminAttempt {
+                session_id,
+                account_id,
+                username,
+                action: action_desc,
+                received_at_ms: now_ms,
+            });
+            self.enforce_ban(BanVerdict { session_id, ban });
+            return;
+        }
+
+        let target_sid = target_session_id.unwrap_or(session_id);
+        let notice = match command {
+            sixm_protocol::AdminInvokeCommand::RefreshAdminState => {
+                "Admin state refreshed".to_string()
+            }
+            sixm_protocol::AdminInvokeCommand::SetWeather { weather } => {
+                let w = weather.trim().to_ascii_uppercase();
+                {
+                    let mut env = self.world_env.write().unwrap();
+                    env.weather = w.clone();
+                }
+                format!("Weather -> {w}")
+            }
+            sixm_protocol::AdminInvokeCommand::SetClock {
+                hours,
+                minutes,
+                seconds,
+            } => {
+                let (h, m, s) = (hours % 24, minutes % 60, seconds % 60);
+                {
+                    let mut env = self.world_env.write().unwrap();
+                    env.hours = h;
+                    env.minutes = m;
+                    env.seconds = s;
+                }
+                let _ = dispatch_admin_to_session(
+                    self,
+                    Some(target_sid),
+                    sixm_protocol::AdminAction::SetClockTime {
+                        hours: h,
+                        minutes: m,
+                        seconds: s,
+                    },
+                    "set_clock",
+                );
+                format!("Clock -> {h:02}:{m:02}:{s:02}")
+            }
+            sixm_protocol::AdminInvokeCommand::SetInvincible { invincible } => {
+                let _ = dispatch_admin_to_session(
+                    self,
+                    Some(target_sid),
+                    sixm_protocol::AdminAction::SetInvincible { invincible },
+                    "set_invincible",
+                );
+                format!("God Mode -> {}", if invincible { "ON" } else { "OFF" })
+            }
+            sixm_protocol::AdminInvokeCommand::SetHealth { health, armor } => {
+                let _ = dispatch_admin_to_session(
+                    self,
+                    Some(target_sid),
+                    sixm_protocol::AdminAction::SetHealth { health },
+                    "set_health",
+                );
+                if let Some(arm) = armor {
+                    let _ = dispatch_admin_to_session(
+                        self,
+                        Some(target_sid),
+                        sixm_protocol::AdminAction::SetCharacterStats {
+                            max_health: None,
+                            armour: Some(arm as f32),
+                            stamina_delta: None,
+                            temperament: None,
+                            character_hash: 0x1580_CE30,
+                            probe_id: None,
+                        },
+                        "set_armor",
+                    );
+                }
+                format!("Health -> {health}")
+            }
+            sixm_protocol::AdminInvokeCommand::SetWanted { level } => {
+                if level == 0 {
+                    let _ = dispatch_admin_to_session(
+                        self,
+                        Some(target_sid),
+                        sixm_protocol::AdminAction::ClearWantedLevel,
+                        "clear_wanted",
+                    );
+                } else {
+                    let _ = dispatch_admin_to_session(
+                        self,
+                        Some(target_sid),
+                        sixm_protocol::AdminAction::SetMaxWantedLevel {
+                            max_level: level.min(5),
+                        },
+                        "set_wanted",
+                    );
+                }
+                format!("Wanted -> {}", level.min(5))
+            }
+            sixm_protocol::AdminInvokeCommand::SetMoney { amount } => {
+                let _ = dispatch_admin_to_session(
+                    self,
+                    Some(target_sid),
+                    sixm_protocol::AdminAction::SetCash {
+                        amount: amount.clamp(0, i32::MAX as i64) as i32,
+                    },
+                    "set_money",
+                );
+                format!("Cash -> ${amount}")
+            }
+            sixm_protocol::AdminInvokeCommand::Teleport { position, heading } => {
+                self.dispatch_teleport_to_session(Some(target_sid), position, heading, false);
+                format!(
+                    "Teleported to ({:.1}, {:.1}, {:.1})",
+                    position.x, position.y, position.z
+                )
+            }
+            sixm_protocol::AdminInvokeCommand::SpawnVehicle { model } => {
+                let model_hash = match model.trim().to_ascii_lowercase().as_str() {
+                    "category:car" | "car" => 0xFFFF_0001_u32,
+                    "category:bike" | "bike" => 0xFFFF_0002_u32,
+                    "category:bicycle" | "bicycle" => 0xFFFF_0003_u32,
+                    "category:quadbike" | "quadbike" => 0xFFFF_0004_u32,
+                    "category:boat" | "boat" => 0xFFFF_0005_u32,
+                    "category:heli" | "heli" => 0xFFFF_0006_u32,
+                    "category:plane" | "plane" => 0xFFFF_0007_u32,
+                    "category:bus" | "bus" => 0xFFFF_0008_u32,
+                    other => parse_hex_u32(other).unwrap_or(0xFFFF_0001_u32),
+                };
+                let (pos, hdg) = self.session_front_offset(target_sid, 4.5, 0.4);
+                let _ = dispatch_admin_to_session(
+                    self,
+                    Some(target_sid),
+                    sixm_protocol::AdminAction::SpawnVehicle {
+                        model_hash,
+                        position: pos,
+                        heading: hdg,
+                        mod_kit: None,
+                        mod_hashes: vec![],
+                        primary_colour: None,
+                        secondary_colour: None,
+                        livery: None,
+                        delete_previous: false,
+                        probe_id: None,
+                    },
+                    "spawn_vehicle",
+                );
+                format!("Spawned vehicle: {model}")
+            }
+            sixm_protocol::AdminInvokeCommand::DeleteVehicle => {
+                let _ = dispatch_admin_to_session(
+                    self,
+                    Some(target_sid),
+                    sixm_protocol::AdminAction::DeleteSpawnedVehicle,
+                    "delete_vehicle",
+                );
+                "Deleted last spawned vehicle".to_string()
+            }
+            sixm_protocol::AdminInvokeCommand::GiveWeapon { weapon, ammo } => {
+                let wh = self
+                    .catalog
+                    .validate_weapon_give(&weapon, &[], false)
+                    .map(|(_, h)| h)
+                    .ok()
+                    .or_else(|| parse_hex_u32(&weapon))
+                    .unwrap_or(0xE294_9202);
+                let _ = dispatch_admin_to_session(
+                    self,
+                    Some(target_sid),
+                    sixm_protocol::AdminAction::GiveWeaponWithMods {
+                        weapon_hash: wh,
+                        ammo,
+                        attachment_hashes: vec![],
+                        equip_now: true,
+                        probe_id: None,
+                    },
+                    "give_weapon",
+                );
+                format!("Gave weapon: {weapon}")
+            }
+            sixm_protocol::AdminInvokeCommand::SpawnGroundWeapon { weapon } => {
+                let wh = self
+                    .catalog
+                    .validate_weapon_give(&weapon, &[], false)
+                    .map(|(_, h)| h)
+                    .ok()
+                    .or_else(|| parse_hex_u32(&weapon))
+                    .unwrap_or(0xE294_9202);
+                let (pos, _) = self.session_front_offset(target_sid, 2.2, 0.2);
+                let _ = dispatch_admin_to_session(
+                    self,
+                    Some(target_sid),
+                    sixm_protocol::AdminAction::SpawnGroundWeapon {
+                        weapon_hash: wh,
+                        position: pos,
+                        rotation: Vec3::default(),
+                        probe_id: None,
+                    },
+                    "spawn_ground_weapon",
+                );
+                format!("Dropped ground weapon: {weapon}")
+            }
+            sixm_protocol::AdminInvokeCommand::SpawnObject { model, dynamic } => {
+                let (mh, is_kit) = match model.trim().to_ascii_lowercase().as_str() {
+                    "crowbar" | "prybar" => (0x7f0a_f9fe_u64, true),
+                    "parachute" => (0x0287_4ce7_u64, true),
+                    "beer" => (0x367d_e062_u64, true),
+                    "coffee" => (0xeb2f_2d22_u64, true),
+                    "scanner" | "police_scanner" => (0xcbbc_1170_u64, true),
+                    "ball" | "basketball" => (0xFFFF_0101_u64, false),
+                    "crate" => (0xFFFF_0102_u64, false),
+                    "barrel" => (0xFFFF_0103_u64, false),
+                    other => (parse_hex_u64(other).unwrap_or(0xFFFF_0100_u64), false),
+                };
+                let (pos, _) = self.session_front_offset(target_sid, 2.5, 0.3);
+                let _ = dispatch_admin_to_session(
+                    self,
+                    Some(target_sid),
+                    sixm_protocol::AdminAction::SpawnWorldObject {
+                        model_hash: mh,
+                        position: pos,
+                        dynamic,
+                        is_kit_item: is_kit,
+                        probe_id: None,
+                    },
+                    "spawn_object",
+                );
+                format!("Spawned object: {model}")
+            }
+            sixm_protocol::AdminInvokeCommand::SpawnPickup { pickup, amount } => {
+                let ph = match pickup.trim().to_ascii_lowercase().as_str() {
+                    "health" | "medkit" => 0x8f70_7c18_u32,
+                    "ammo_rifle" => 0xe4bd_2fc6_u32,
+                    "money" | "cash" => 0xfe18_f3af_u32,
+                    "grenade" => 0x5e06_83a1_u32,
+                    other => parse_hex_u32(other).unwrap_or(0x8f70_7c18_u32),
+                };
+                let (pos, _) = self.session_front_offset(target_sid, 2.5, 0.3);
+                let _ = dispatch_admin_to_session(
+                    self,
+                    Some(target_sid),
+                    sixm_protocol::AdminAction::SpawnPickup {
+                        pickup_hash: ph,
+                        position: pos,
+                        amount,
+                        probe_id: None,
+                    },
+                    "spawn_pickup",
+                );
+                format!("Spawned pickup: {pickup}")
+            }
+            sixm_protocol::AdminInvokeCommand::SpawnPed { species } => {
+                let mh = match species.trim().to_ascii_lowercase().as_str() {
+                    "clone" | "jason" => 0x1580_CE30_u32,
+                    "alligator" | "gator" => 0x9dc8_7641_u32,
+                    "dog" => 0xb2b0_77ee_u32,
+                    "flamingo" => 0xf5cc_e119_u32,
+                    "bear" => 0x1b4c_2a01_u32,
+                    "panther" | "cougar" => 0x5a7f_3c02_u32,
+                    other => parse_hex_u32(other).unwrap_or(0x1580_CE30_u32),
+                };
+                let (pos, hdg) = self.session_front_offset(target_sid, 3.0, 0.2);
+                let _ = dispatch_admin_to_session(
+                    self,
+                    Some(target_sid),
+                    sixm_protocol::AdminAction::SpawnPed {
+                        model_hash: mh,
+                        position: pos,
+                        heading: hdg,
+                        weapon_hash: None,
+                        probe_id: None,
+                    },
+                    "spawn_ped",
+                );
+                format!("Spawned ped/animal: {species}")
+            }
+            sixm_protocol::AdminInvokeCommand::SetCharacterStats {
+                max_health,
+                armour,
+                stamina_delta,
+                temperament,
+            } => {
+                let _ = dispatch_admin_to_session(
+                    self,
+                    Some(target_sid),
+                    sixm_protocol::AdminAction::SetCharacterStats {
+                        max_health,
+                        armour,
+                        stamina_delta,
+                        temperament,
+                        character_hash: 0x1580_CE30,
+                        probe_id: None,
+                    },
+                    "character_stats",
+                );
+                "Updated character stats".to_string()
+            }
+            sixm_protocol::AdminInvokeCommand::SetRelationship { level, state } => {
+                let _ = dispatch_admin_to_session(
+                    self,
+                    Some(target_sid),
+                    sixm_protocol::AdminAction::SetRelationship {
+                        level,
+                        state,
+                        perschar_hash: Some(0x0B02_9D4D),
+                        perschar_score: level,
+                        group_relationship: None,
+                        group1_hash: None,
+                        group2_hash: None,
+                        probe_id: None,
+                    },
+                    "relationship",
+                );
+                format!("Jason<->Lucia relationship updated (level={level:?})")
+            }
+            sixm_protocol::AdminInvokeCommand::SaveSpawnPoint {
+                name,
+                category,
+                position,
+                heading,
+            } => {
+                let (pos, hdg) = {
+                    let sessions = self.sessions.read().unwrap();
+                    let target = sessions.get(&target_sid);
+                    (
+                        position
+                            .or_else(|| target.map(|s| s.transform.position))
+                            .unwrap_or(self_pos),
+                        heading
+                            .or_else(|| target.map(|s| s.transform.heading))
+                            .unwrap_or(self_heading),
+                    )
+                };
+                let clean_name = if name.trim().is_empty() {
+                    format!("Spawn ({:.0}, {:.0})", pos.x, pos.y)
+                } else {
+                    name.trim().to_string()
+                };
+                let clean_cat = if category.trim().is_empty() {
+                    "custom".to_string()
+                } else {
+                    category.trim().to_string()
+                };
+                let sp = rp_domain::CustomSpawnPoint {
+                    id: Uuid::new_v4(),
+                    name: clean_name.clone(),
+                    category: clean_cat,
+                    x: pos.x,
+                    y: pos.y,
+                    z: pos.z,
+                    heading: hdg,
+                    created_by: username.unwrap_or_else(|| "admin".into()),
+                    created_at_ms: now_ms,
+                };
+                let _ = self.domain.storage().save_spawn_point(&sp);
+                self.broadcast_admin_state(Some(format!(
+                    "Saved spawn point '{}' ({:.1}, {:.1}, {:.1})",
+                    clean_name, pos.x, pos.y, pos.z
+                )));
+                return;
+            }
+            sixm_protocol::AdminInvokeCommand::DeleteSpawnPoint { id } => {
+                let _ = self.domain.storage().delete_spawn_point(id);
+                self.broadcast_admin_state(Some(format!("Deleted spawn point {id}")));
+                return;
+            }
+            sixm_protocol::AdminInvokeCommand::TeleportToSpawnPoint { id } => {
+                if let Some(sp) = self
+                    .domain
+                    .storage()
+                    .list_spawn_points()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|s| s.id == id)
+                {
+                    self.dispatch_teleport_to_session(
+                        Some(target_sid),
+                        Vec3 {
+                            x: sp.x,
+                            y: sp.y,
+                            z: sp.z,
+                        },
+                        Some(sp.heading),
+                        false,
+                    );
+                    format!("Teleported to spawn point '{}'", sp.name)
+                } else {
+                    format!("Spawn point {id} not found")
+                }
+            }
+        };
+
+        self.push_admin_state_to(session_id, Some(notice));
+    }
+
+    fn session_front_offset(&self, sid: Uuid, dist: f32, z_off: f32) -> (Vec3, f32) {
+        let sessions = self.sessions.read().unwrap();
+        let (pos, hdg) = sessions
+            .get(&sid)
+            .map(|s| (s.transform.position, s.transform.heading))
+            .unwrap_or((self.config.default_spawn, self.config.default_spawn_heading));
+        (
+            Vec3 {
+                x: pos.x - hdg.sin() * dist,
+                y: pos.y + hdg.cos() * dist,
+                z: pos.z + z_off,
+            },
+            hdg,
+        )
+    }
+
+    fn dispatch_teleport_to_session(
+        &self,
+        session_id: Option<Uuid>,
+        position: Vec3,
+        heading: Option<f32>,
+        wait_for_idle: bool,
+    ) {
+        let mut sessions = self.sessions.write().unwrap();
+        let target = if let Some(sid) = session_id {
+            sessions.get_mut(&sid)
+        } else {
+            sessions.values_mut().next()
+        };
+        if let Some(s) = target {
+            let sid = s.session_id;
+            let now_ms = Utc::now().timestamp_millis();
+            let payload_bytes = canonical_teleport_payload(position, heading, wait_for_idle);
+            let auth = s.key_ring.sign_payload(
+                CMD_KIND_TELEPORT,
+                s.character_id,
+                &payload_bytes,
+                now_ms,
+                DEFAULT_COMMAND_TTL_MS,
+            );
+            let _ = s.tx.send(ServerMessage::Teleport {
+                target_entity_id: None,
+                position,
+                heading,
+                wait_for_idle,
+                auth: Some(auth),
+            });
+            self.emit_anticheat(AntiCheatSignal::AuthorizedGrant {
+                session_id: sid,
+                grant: AuthorizedGrant::Teleport {
+                    target: position,
+                    tolerance_m: 12.0,
+                    grace_ms: 8_000,
+                },
+                issued_at_ms: now_ms,
+            });
         }
     }
 
@@ -3464,6 +4086,186 @@ async fn handle_admin_relationship<S: StoragePort + 'static>(
     )
 }
 
+#[derive(Debug, Deserialize)]
+struct AdminCreateSpawnPointRequest {
+    name: String,
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    x: Option<f32>,
+    #[serde(default)]
+    y: Option<f32>,
+    #[serde(default)]
+    z: Option<f32>,
+    #[serde(default)]
+    heading: Option<f32>,
+    #[serde(default)]
+    session_id: Option<Uuid>,
+    #[serde(default)]
+    created_by: Option<String>,
+}
+
+async fn handle_admin_spawn_points_list<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+) -> Json<serde_json::Value> {
+    let points = state.spawn_points_dto_list();
+    Json(serde_json::json!({ "ok": true, "spawn_points": points }))
+}
+
+async fn handle_public_spawn_points_list<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+) -> Json<serde_json::Value> {
+    let points = state.spawn_points_dto_list();
+    Json(serde_json::json!({ "spawn_points": points }))
+}
+
+async fn handle_admin_spawn_points_create<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminCreateSpawnPointRequest>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let (pos, hdg) = if let (Some(x), Some(y), Some(z)) = (req.x, req.y, req.z) {
+        (Vec3 { x, y, z }, req.heading.unwrap_or(0.0))
+    } else {
+        let sessions = state.sessions.read().unwrap();
+        let target = req
+            .session_id
+            .and_then(|sid| sessions.get(&sid))
+            .or_else(|| sessions.values().find(|s| s.telemetry.is_some()))
+            .or_else(|| sessions.values().next());
+        target
+            .map(|s| (s.transform.position, req.heading.unwrap_or(s.transform.heading)))
+            .unwrap_or((state.config.default_spawn, state.config.default_spawn_heading))
+    };
+    let name = req.name.trim();
+    if name.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "spawn point name required" })),
+        );
+    }
+    let sp = rp_domain::CustomSpawnPoint {
+        id: Uuid::new_v4(),
+        name: name.to_string(),
+        category: req
+            .category
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("custom")
+            .trim()
+            .to_string(),
+        x: pos.x,
+        y: pos.y,
+        z: pos.z,
+        heading: hdg,
+        created_by: req
+            .created_by
+            .unwrap_or_else(|| "admin-dashboard".into()),
+        created_at_ms: Utc::now().timestamp_millis(),
+    };
+    if let Err(e) = state.domain.storage().save_spawn_point(&sp) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        );
+    }
+    state.broadcast_admin_state(Some(format!("Saved spawn point '{}'", sp.name)));
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "ok": true, "spawn_point": sp })),
+    )
+}
+
+async fn handle_admin_spawn_points_delete<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    axum::extract::Path(id): axum::extract::Path<Uuid>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    match state.domain.storage().delete_spawn_point(id) {
+        Ok(true) => {
+            state.broadcast_admin_state(Some(format!("Deleted spawn point {id}")));
+            (StatusCode::OK, Json(serde_json::json!({ "ok": true, "deleted_id": id })))
+        }
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "ok": false, "error": "spawn point not found" })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        ),
+    }
+}
+
+async fn handle_admin_accounts_list<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+) -> Json<serde_json::Value> {
+    let accounts = state.domain.storage().list_accounts().unwrap_or_default();
+    let players = state.admin_players_snapshot();
+    Json(serde_json::json!({ "ok": true, "accounts": accounts, "online_players": players }))
+}
+
+#[derive(Debug, Deserialize)]
+struct AdminSetAccountRoleRequest {
+    username: String,
+    is_admin: bool,
+}
+
+async fn handle_admin_accounts_role<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminSetAccountRoleRequest>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let username = req.username.trim();
+    if username.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "username required" })),
+        );
+    }
+    // Ensure account exists so operator can pre-grant admin before first login
+    let _ = state.domain.authenticate_or_register(username);
+    match state.domain.storage().set_account_admin(username, req.is_admin) {
+        Ok(Some(acc)) => {
+            // Live-update any active connected session for this username and push AdminStateSync
+            let affected_sids: Vec<Uuid> = {
+                let mut sessions = state.sessions.write().unwrap();
+                let mut sids = Vec::new();
+                for s in sessions.values_mut() {
+                    if s.username
+                        .as_deref()
+                        .map(|u| u.eq_ignore_ascii_case(username))
+                        .unwrap_or(false)
+                    {
+                        s.is_admin = req.is_admin;
+                        sids.push(s.session_id);
+                    }
+                }
+                sids
+            };
+            for sid in affected_sids {
+                state.push_admin_state_to(
+                    sid,
+                    Some(if req.is_admin {
+                        "Admin privileges granted".into()
+                    } else {
+                        "Admin privileges revoked".into()
+                    }),
+                );
+            }
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "ok": true, "account": acc })),
+            )
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "ok": false, "error": "account not found" })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        ),
+    }
+}
+
 async fn handle_admin_delete_vehicle<S: StoragePort + 'static>(
     State(state): State<Arc<RpServerState<S>>>,
     Json(req): Json<AdminDeleteVehicleRequest>,
@@ -4102,6 +4904,7 @@ async fn handle_ws_connection<S: StoragePort + 'static>(
                 session_id,
                 account_id: None,
                 username: None,
+                is_admin: false,
                 character_id: None,
                 display_name: None,
                 transform: EntityTransform::default(),
@@ -4264,6 +5067,17 @@ async fn require_admin_bearer<S: StoragePort + 'static>(
     }
 }
 
+async fn handle_admin_dashboard_html() -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "text/html; charset=utf-8",
+        )],
+        include_str!("admin_ui.html"),
+    )
+}
+
 pub fn build_router<S: StoragePort + 'static>(state: Arc<RpServerState<S>>) -> Router {
     let admin_router = Router::new()
         .route("/api/admin/catalog", get(handle_admin_catalog))
@@ -4290,6 +5104,16 @@ pub fn build_router<S: StoragePort + 'static>(state: Arc<RpServerState<S>>) -> R
         .route("/api/admin/assign-vehicle", post(handle_admin_assign_vehicle::<S>))
         .route("/api/admin/character-stats", post(handle_admin_character_stats::<S>))
         .route("/api/admin/relationship", post(handle_admin_relationship::<S>))
+        .route(
+            "/api/admin/spawn-points",
+            get(handle_admin_spawn_points_list::<S>).post(handle_admin_spawn_points_create::<S>),
+        )
+        .route(
+            "/api/admin/spawn-points/{id}",
+            axum::routing::delete(handle_admin_spawn_points_delete::<S>),
+        )
+        .route("/api/admin/accounts", get(handle_admin_accounts_list::<S>))
+        .route("/api/admin/accounts/role", post(handle_admin_accounts_role::<S>))
         .route("/api/admin/probe/record", post(handle_admin_probe_record::<S>))
         .route("/api/admin/missions/suppress", post(handle_admin_missions_suppress::<S>))
         .route("/api/admin/scripts/list", post(handle_admin_scripts_list::<S>))
@@ -4314,6 +5138,8 @@ pub fn build_router<S: StoragePort + 'static>(state: Arc<RpServerState<S>>) -> R
 
     let mut app = Router::new()
         .route("/health", get(handle_health))
+        .route("/admin", get(handle_admin_dashboard_html))
+        .route("/admin/", get(handle_admin_dashboard_html))
         .route("/metrics", get(handle_prometheus_metrics::<S>))
         .route("/nui-resources/{resource}/{*path}", get(handle_nui_resource_asset::<S>))
         .route("/api/status", get(handle_status::<S>))
@@ -4334,6 +5160,7 @@ pub fn build_router<S: StoragePort + 'static>(state: Arc<RpServerState<S>>) -> R
         .route("/api/catalog/properties", get(handle_catalog_properties::<S>))
         .route("/api/catalog/missions", get(handle_catalog_missions::<S>))
         .route("/api/sessions", get(handle_sessions::<S>))
+        .route("/api/spawn-points", get(handle_public_spawn_points_list::<S>))
         .route("/api/phone/contacts", get(handle_phone_contacts_list::<S>).post(handle_phone_contacts_add::<S>))
         .route("/api/phone/sms", get(handle_phone_sms_list::<S>).post(handle_phone_sms_send::<S>))
         .route("/ws", get(handle_ws_upgrade::<S>))

@@ -250,6 +250,144 @@ button {
   color: #9be8ff;
 }
 
+/* Classic GTA V Top-Left Semi-Transparent Black Admin Trainer Overlay */
+.trainer-pill {
+  position: fixed;
+  top: 16px;
+  left: 16px;
+  z-index: 60;
+  padding: 5px 10px;
+  background: rgba(8, 10, 14, 0.84);
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  border-radius: 4px;
+  color: #e2f1ff;
+  font: 700 11px/1.2 "Segoe UI", sans-serif;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.gta-trainer {
+  position: fixed;
+  top: 16px;
+  left: 16px;
+  width: 332px;
+  z-index: 60;
+  background: rgba(8, 10, 14, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.72);
+  font-family: "Segoe UI", system-ui, sans-serif;
+  color: #f4f7fb;
+  pointer-events: auto;
+  user-select: none;
+  overflow: hidden;
+  border-radius: 3px;
+}
+
+.trainer-banner {
+  background: linear-gradient(135deg, #0b192c 0%, #0369a1 55%, #0284c7 100%);
+  padding: 12px 14px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.18);
+}
+
+.trainer-title {
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.55);
+}
+
+.trainer-sub {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #bae6fd;
+}
+
+.trainer-target {
+  background: rgba(0, 0, 0, 0.72);
+  padding: 7px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #fbbf24;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  cursor: pointer;
+  text-align: center;
+}
+
+.trainer-target:hover {
+  background: rgba(251, 191, 36, 0.16);
+}
+
+.trainer-sp-input {
+  padding: 6px 10px;
+  background: rgba(0, 0, 0, 0.55);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.trainer-sp-input input {
+  width: 100%;
+  padding: 5px 8px;
+  font-size: 12px;
+  color: #fff;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  border-radius: 3px;
+}
+
+.trainer-list {
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.trainer-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 13px;
+  font-size: 13px;
+  font-weight: 500;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  cursor: pointer;
+}
+
+.trainer-row:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.trainer-row.selected {
+  background: #f8fafc;
+  color: #0b0e14;
+  font-weight: 700;
+}
+
+.trainer-right {
+  font-size: 11px;
+  opacity: 0.85;
+  letter-spacing: 0.04em;
+}
+
+.trainer-notice {
+  background: rgba(2, 132, 199, 0.22);
+  border-top: 1px solid rgba(56, 189, 248, 0.35);
+  padding: 6px 12px;
+  font-size: 11px;
+  color: #7dd3fc;
+}
+
+.trainer-footer {
+  background: rgba(0, 0, 0, 0.78);
+  padding: 6px 10px;
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.65);
+  text-align: center;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
 .muted {
   color: var(--muted);
   font-size: 12px;

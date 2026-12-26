@@ -1,0 +1,464 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SixM Server Admin Dashboard</title>
+  <style>
+    :root {
+      --bg: #0b0e14;
+      --panel: #131823;
+      --panel-2: #19202e;
+      --border: #273247;
+      --accent: #38bdf8;
+      --accent-2: #f59e0b;
+      --danger: #ef4444;
+      --ok: #22c55e;
+      --text: #e6edf7;
+      --muted: #8ea0b8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: radial-gradient(circle at top right, #162238 0%, var(--bg) 52%);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 12px; padding: 14px 20px; background: rgba(13, 17, 25, 0.92);
+      border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 20;
+      backdrop-filter: blur(8px);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: .04em; }
+    .brand .tag { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: rgba(56,189,248,.16); color: var(--accent); border: 1px solid rgba(56,189,248,.35); }
+    .auth-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    input, select, button {
+      font: inherit; color: var(--text); background: var(--panel-2); border: 1px solid var(--border);
+      border-radius: 6px; padding: 7px 10px;
+    }
+    input:focus, select:focus { outline: none; border-color: var(--accent); }
+    button { cursor: pointer; font-weight: 600; transition: .15s ease; }
+    button:hover { border-color: var(--accent); background: #212b3d; }
+    button.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+    button.primary:hover { background: #0369a1; }
+    button.warn { background: #b45309; border-color: #f59e0b; color: #fff; }
+    button.danger { background: #b91c1c; border-color: #ef4444; color: #fff; }
+    button.ok { background: #15803d; border-color: #22c55e; color: #fff; }
+    .layout { display: grid; grid-template-columns: 290px 1fr; gap: 16px; padding: 16px 20px; max-width: 1600px; margin: 0 auto; }
+    @media (max-width: 960px) { .layout { grid-template-columns: 1fr; } }
+    .card {
+      background: rgba(19, 24, 35, 0.9); border: 1px solid var(--border);
+      border-radius: 10px; padding: 14px;
+    }
+    .card h3 { margin: 0 0 10px; font-size: 14px; text-transform: uppercase; letter-spacing: .06em; color: var(--accent); }
+    .player-item {
+      padding: 9px 10px; border-radius: 7px; border: 1px solid transparent; cursor: pointer;
+      margin-bottom: 6px; background: rgba(255,255,255,0.03);
+    }
+    .player-item:hover { border-color: var(--border); }
+    .player-item.active { border-color: var(--accent); background: rgba(56,189,248,0.12); }
+    .player-meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .pill { display: inline-block; font-size: 10px; padding: 1px 6px; border-radius: 4px; margin-left: 6px; font-weight: 700; }
+    .pill.admin { background: rgba(245,158,11,.2); color: #fbbf24; border: 1px solid rgba(245,158,11,.45); }
+    .pill.ok { background: rgba(34,197,94,.2); color: #4ade80; }
+    .pill.err { background: rgba(239,68,68,.2); color: #f87171; }
+    .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+    .tab-btn { background: var(--panel); border: 1px solid var(--border); padding: 8px 12px; border-radius: 7px; }
+    .tab-btn.active { background: #0284c7; border-color: var(--accent); color: #fff; }
+    .tab-pane { display: none; }
+    .tab-pane.active { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 14px; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; align-items: center; }
+    .row input, .row select { flex: 1; min-width: 110px; }
+    .grid-btns { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 7px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-size: 11px; text-transform: uppercase; }
+    #log-box {
+      font-family: Consolas, monospace; font-size: 12px; max-height: 200px; overflow-y: auto;
+      background: #090c12; border: 1px solid var(--border); border-radius: 6px; padding: 8px;
+      white-space: pre-wrap; margin-top: 10px;
+    }
+    .status-strip { display: flex; gap: 14px; font-size: 12px; color: var(--muted); align-items: center; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>SIXM SERVER ADMIN DASHBOARD</span>
+      <span class="tag">CON-7 SERVER-ONLY</span>
+    </div>
+    <div class="status-strip" id="status-strip">Status: Connecting...</div>
+    <div class="auth-bar">
+      <input id="admin-token" type="password" placeholder="SIXM_ADMIN_TOKEN" style="width:210px" />
+      <button class="primary" id="btn-connect">Connect</button>
+      <button id="btn-refresh">Refresh All</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="card">
+      <h3>Target Player Selector</h3>
+      <div id="player-list"></div>
+      <h3 style="margin-top:14px">Audit Log</h3>
+      <div id="log-box">Ready. Enter SIXM_ADMIN_TOKEN and click Connect.</div>
+    </aside>
+
+    <main>
+      <div class="tabs" id="tabs">
+        <button class="tab-btn active" data-tab="world">World &amp; Player</button>
+        <button class="tab-btn" data-tab="vehicles">Vehicles (8 Cats)</button>
+        <button class="tab-btn" data-tab="weapons">Weapons</button>
+        <button class="tab-btn" data-tab="entities">Props, Pickups &amp; Wildlife</button>
+        <button class="tab-btn" data-tab="rp">Ownership, Stats &amp; Relations</button>
+        <button class="tab-btn" data-tab="spawns">Custom Spawn Points</button>
+        <button class="tab-btn" data-tab="security">Accounts, Bans &amp; Resources</button>
+      </div>
+
+      <!-- TAB 1: WORLD & PLAYER -->
+      <section class="tab-pane active" id="tab-world">
+        <div class="card">
+          <h3>Weather &amp; World Clock</h3>
+          <div class="grid-btns" style="margin-bottom:10px">
+            <button onclick="api('/api/admin/weather',{weather:'EXTRASUNNY'})">Extra Sunny</button>
+            <button onclick="api('/api/admin/weather',{weather:'CLEAR'})">Clear</button>
+            <button onclick="api('/api/admin/weather',{weather:'CLOUDS'})">Clouds</button>
+            <button onclick="api('/api/admin/weather',{weather:'RAIN'})">Rain</button>
+            <button onclick="api('/api/admin/weather',{weather:'THUNDER'})">Thunder</button>
+            <button onclick="api('/api/admin/weather',{weather:'FOGGY'})">Foggy</button>
+          </div>
+          <div class="row">
+            <input id="clk-h" type="number" min="0" max="23" value="12" placeholder="Hour" />
+            <input id="clk-m" type="number" min="0" max="59" value="0" placeholder="Min" />
+            <button class="primary" onclick="api('/api/admin/clock',{hours:+$('clk-h').value,minutes:+$('clk-m').value,seconds:0})">Set Clock</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Target Player Controls</h3>
+          <div class="row">
+            <button class="ok" onclick="apiTarget('/api/admin/invincible',{invincible:true})">God Mode ON</button>
+            <button class="warn" onclick="apiTarget('/api/admin/invincible',{invincible:false})">God Mode OFF</button>
+            <button onclick="apiTarget('/api/admin/wanted',{clear:true})">Clear Wanted</button>
+          </div>
+          <div class="row">
+            <input id="pl-hp" type="number" value="200" placeholder="Health" />
+            <button class="primary" onclick="apiTarget('/api/admin/health',{health:+$('pl-hp').value})">Set Health</button>
+            <input id="pl-cash" type="number" value="50000" placeholder="Cash $" />
+            <button class="ok" onclick="apiTarget('/api/admin/money',{amount:+$('pl-cash').value})">Set Cash</button>
+          </div>
+          <div class="row">
+            <input id="tp-x" type="number" step="0.1" value="-2031.1" placeholder="X" />
+            <input id="tp-y" type="number" step="0.1" value="-5676.6" placeholder="Y" />
+            <input id="tp-z" type="number" step="0.1" value="3.1" placeholder="Z" />
+            <button class="primary" onclick="apiTarget('/api/admin/teleport',{x:+$('tp-x').value,y:+$('tp-y').value,z:+$('tp-z').value})">Teleport</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: VEHICLES -->
+      <section class="tab-pane" id="tab-vehicles">
+        <div class="card">
+          <h3>Spawn Vehicle by All 8 Categories</h3>
+          <div class="grid-btns">
+            <button class="primary" onclick="apiTarget('/api/admin/spawn-vehicle',{model:'category:car'})">Car</button>
+            <button class="primary" onclick="apiTarget('/api/admin/spawn-vehicle',{model:'category:bike'})">Motorcycle</button>
+            <button class="primary" onclick="apiTarget('/api/admin/spawn-vehicle',{model:'category:bicycle'})">Bicycle</button>
+            <button class="primary" onclick="apiTarget('/api/admin/spawn-vehicle',{model:'category:quadbike'})">Quadbike</button>
+            <button class="primary" onclick="apiTarget('/api/admin/spawn-vehicle',{model:'category:boat'})">Boat</button>
+            <button class="primary" onclick="apiTarget('/api/admin/spawn-vehicle',{model:'category:heli'})">Helicopter</button>
+            <button class="primary" onclick="apiTarget('/api/admin/spawn-vehicle',{model:'category:plane'})">Plane</button>
+            <button class="primary" onclick="apiTarget('/api/admin/spawn-vehicle',{model:'category:bus'})">Bus</button>
+          </div>
+          <div class="row" style="margin-top:10px">
+            <input id="veh-model" placeholder="Custom model or 0xHash" />
+            <button class="primary" onclick="apiTarget('/api/admin/spawn-vehicle',{model:$('veh-model').value})">Spawn Model</button>
+            <button class="danger" onclick="apiTarget('/api/admin/delete-vehicle',{})">Delete Last</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: WEAPONS -->
+      <section class="tab-pane" id="tab-weapons">
+        <div class="card">
+          <h3>Spawn Weapon on Ground (Physical Pickup)</h3>
+          <div class="grid-btns">
+            <button onclick="apiTarget('/api/admin/spawn-ground-weapon',{weapon:'ak47'})">Drop AK-47</button>
+            <button onclick="apiTarget('/api/admin/spawn-ground-weapon',{weapon:'shotgun'})">Drop Shotgun</button>
+            <button onclick="apiTarget('/api/admin/spawn-ground-weapon',{weapon:'pistol'})">Drop Pistol</button>
+            <button onclick="apiTarget('/api/admin/spawn-ground-weapon',{weapon:'sniper'})">Drop Sniper</button>
+            <button onclick="apiTarget('/api/admin/spawn-ground-weapon',{weapon:'rpg'})">Drop RPG</button>
+            <button onclick="apiTarget('/api/admin/spawn-ground-weapon',{weapon:'bat'})">Drop Bat</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Give Weapon Directly to Player</h3>
+          <div class="row">
+            <input id="wep-name" value="ak47" placeholder="Weapon name or 0xHash" />
+            <input id="wep-ammo" type="number" value="250" style="max-width:95px" />
+            <button class="primary" onclick="apiTarget('/api/admin/give-weapon',{weapon:$('wep-name').value,ammo:+$('wep-ammo').value,equip_now:true})">Give &amp; Equip</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: PROPS, PICKUPS & WILDLIFE -->
+      <section class="tab-pane" id="tab-entities">
+        <div class="card">
+          <h3>Interactive Props &amp; Kit Items</h3>
+          <div class="grid-btns">
+            <button onclick="apiTarget('/api/admin/spawn-object',{model:'crowbar'})">Crowbar</button>
+            <button onclick="apiTarget('/api/admin/spawn-object',{model:'parachute'})">Parachute</button>
+            <button onclick="apiTarget('/api/admin/spawn-object',{model:'beer'})">Beer</button>
+            <button onclick="apiTarget('/api/admin/spawn-object',{model:'coffee'})">Coffee</button>
+            <button onclick="apiTarget('/api/admin/spawn-object',{model:'police_scanner'})">Scanner</button>
+            <button onclick="apiTarget('/api/admin/spawn-object',{model:'ball',dynamic:true})">Ball Prop</button>
+            <button onclick="apiTarget('/api/admin/spawn-object',{model:'crate',dynamic:true})">Crate</button>
+            <button onclick="apiTarget('/api/admin/spawn-object',{model:'barrel',dynamic:true})">Barrel</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Lootable Pickups</h3>
+          <div class="grid-btns">
+            <button class="ok" onclick="apiTarget('/api/admin/spawn-pickup',{pickup:'health',amount:100})">Medkit</button>
+            <button onclick="apiTarget('/api/admin/spawn-pickup',{pickup:'ammo_rifle',amount:120})">Rifle Ammo</button>
+            <button class="warn" onclick="apiTarget('/api/admin/spawn-pickup',{pickup:'money',amount:500})">Cash Stack</button>
+            <button class="danger" onclick="apiTarget('/api/admin/spawn-pickup',{pickup:'grenade',amount:5})">Grenades</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Animals &amp; NPC Ped Spawner</h3>
+          <div class="grid-btns">
+            <button onclick="apiTarget('/api/admin/spawn-ped',{species:'alligator'})">Alligator</button>
+            <button onclick="apiTarget('/api/admin/spawn-ped',{species:'dog'})">Dog</button>
+            <button onclick="apiTarget('/api/admin/spawn-ped',{species:'flamingo'})">Flamingo</button>
+            <button onclick="apiTarget('/api/admin/spawn-ped',{species:'bear'})">Bear</button>
+            <button onclick="apiTarget('/api/admin/spawn-ped',{species:'panther'})">Panther</button>
+            <button onclick="apiTarget('/api/admin/spawn-ped',{species:'deer'})">Deer</button>
+            <button onclick="apiTarget('/api/admin/spawn-ped',{model_hash:360762928})">Clone Jason</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: OWNERSHIP, STATS & RELATIONSHIPS -->
+      <section class="tab-pane" id="tab-rp">
+        <div class="card">
+          <h3>Assign Business &amp; Property</h3>
+          <div class="row">
+            <input id="own-player" value="Jason Duval" placeholder="Player Key" />
+          </div>
+          <div class="row">
+            <input id="own-biz" value="ammunation_tw10_04b_sg8692" placeholder="Business ID" />
+            <button class="primary" onclick="api('/api/admin/assign-business',{player:$('own-player').value,id:$('own-biz').value})">Assign Business</button>
+          </div>
+          <div class="row">
+            <input id="own-prop" value="property_apartment_bayside" placeholder="Property ID" />
+            <button class="primary" onclick="api('/api/admin/assign-property',{player:$('own-player').value,id:$('own-prop').value})">Assign Property</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Character Stats &amp; Jason↔Lucia Relationship</h3>
+          <div class="row">
+            <input id="st-mh" type="number" value="250" placeholder="Max HP" />
+            <input id="st-arm" type="number" value="100" placeholder="Armour" />
+            <button class="primary" onclick="apiTarget('/api/admin/character-stats',{character:'jason',max_health:+$('st-mh').value,armour:+$('st-arm').value,stamina_delta:50})">Apply Stats</button>
+          </div>
+          <div class="row">
+            <input id="rel-lvl" type="number" value="100" placeholder="Rel Level" />
+            <input id="rel-st" type="number" value="2" placeholder="State" />
+            <button class="ok" onclick="apiTarget('/api/admin/relationship',{level:+$('rel-lvl').value,state:+$('rel-st').value,perschar:'lucia',perschar_score:+$('rel-lvl').value})">Set Relationship</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 6: CUSTOM SPAWN POINTS -->
+      <section class="tab-pane" id="tab-spawns">
+        <div class="card" style="grid-column: 1 / -1">
+          <h3>Custom Server Spawn Points (SQLite)</h3>
+          <div class="row">
+            <input id="sp-name" placeholder="Spawn Point Name (e.g. Vice Beach Pier)" />
+            <select id="sp-cat" style="max-width:150px">
+              <option value="default">default</option>
+              <option value="hospital">hospital</option>
+              <option value="police">police</option>
+              <option value="gang">gang</option>
+              <option value="custom" selected>custom</option>
+            </select>
+            <button class="ok" id="btn-save-sp">Save Current Player Location</button>
+          </div>
+          <table>
+            <thead><tr><th>Name</th><th>Category</th><th>Position (X, Y, Z)</th><th>Heading</th><th>Created By</th><th>Actions</th></tr></thead>
+            <tbody id="sp-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- TAB 7: ACCOUNTS, BANS & RESOURCES -->
+      <section class="tab-pane" id="tab-security">
+        <div class="card">
+          <h3>Account Admin Roles (is_admin)</h3>
+          <div class="row">
+            <input id="role-user" placeholder="Username" />
+            <button class="ok" onclick="setAdminRole($('role-user').value, true)">Grant Admin</button>
+            <button class="danger" onclick="setAdminRole($('role-user').value, false)">Revoke Admin</button>
+          </div>
+          <table>
+            <thead><tr><th>Username</th><th>is_admin</th><th>Action</th></tr></thead>
+            <tbody id="acc-tbody"></tbody>
+          </table>
+        </div>
+        <div class="card">
+          <h3>Anti-Cheat Bans &amp; CON-8 Security</h3>
+          <div class="row">
+            <button class="warn" onclick="api('/api/admin/security/rotate-keys',{})">Rotate CON-8 Keys</button>
+            <button onclick="refreshAll()">Reload Bans</button>
+          </div>
+          <table>
+            <thead><tr><th>User</th><th>Rule</th><th>Reason</th><th>Action</th></tr></thead>
+            <tbody id="ban-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let selectedSessionId = null;
+    let token = sessionStorage.getItem("sixm_admin_token") || "";
+    $("admin-token").value = token;
+
+    function log(msg) {
+      const box = $("log-box");
+      const ts = new Date().toLocaleTimeString();
+      box.textContent = `[${ts}] ${msg}\n` + box.textContent.slice(0, 4000);
+    }
+
+    async function api(path, body = null, method = null) {
+      const m = method || (body !== null ? "POST" : "GET");
+      const headers = { "Content-Type": "application/json" };
+      if (token) headers["Authorization"] = `Bearer ${token}`;
+      try {
+        const res = await fetch(path, { method: m, headers, body: body !== null ? JSON.stringify(body) : undefined });
+        const data = await res.json().catch(() => ({ ok: res.ok, status: res.status }));
+        log(`${m} ${path} -> ${res.status} ${JSON.stringify(data).slice(0, 180)}`);
+        return { status: res.status, data };
+      } catch (e) {
+        log(`ERR ${m} ${path}: ${e}`);
+        return { status: 0, data: { ok: false, error: String(e) } };
+      }
+    }
+
+    function apiTarget(path, payload) {
+      const body = { ...payload };
+      if (selectedSessionId) body.session_id = selectedSessionId;
+      return api(path, body, "POST");
+    }
+
+    async function setAdminRole(username, is_admin) {
+      if (!username || !username.trim()) return;
+      await api("/api/admin/accounts/role", { username: username.trim(), is_admin });
+      await refreshAll();
+    }
+
+    async function unbanUser(username) {
+      await api("/api/admin/bans/unban", { username });
+      await refreshAll();
+    }
+
+    async function deleteSpawnPoint(id) {
+      await api(`/api/admin/spawn-points/${id}`, null, "DELETE");
+      await refreshAll();
+    }
+
+    async function refreshAll() {
+      const st = await api("/api/status");
+      if (st.status === 200) {
+        const d = st.data;
+        $("status-strip").innerHTML = `<span>${d.server_name}</span><span>Players: <b>${d.connected_sessions}</b></span><span>Ticks: ${d.tick_count}</span>`;
+      }
+
+      const acc = await api("/api/admin/accounts");
+      if (acc.status === 200) {
+        const players = acc.data.online_players || [];
+        const list = $("player-list");
+        let html = `<div class="player-item ${selectedSessionId === null ? "active" : ""}" onclick="selectPlayer(null)">
+          <b>All / Active Player</b><div class="player-meta">Default target</div></div>`;
+        for (const p of players) {
+          const active = selectedSessionId === p.session_id ? "active" : "";
+          const badge = p.is_admin ? `<span class="pill admin">ADMIN</span>` : "";
+          html += `<div class="player-item ${active}" onclick="selectPlayer('${p.session_id}')">
+            <b>${p.display_name}</b>${badge}
+            <div class="player-meta">@${p.username} · HP ${p.health} · (${p.position.x.toFixed(1)}, ${p.position.y.toFixed(1)}, ${p.position.z.toFixed(1)})</div>
+          </div>`;
+        }
+        list.innerHTML = html;
+
+        const accRows = (acc.data.accounts || []).map((a) => `<tr>
+          <td>${a.username}</td>
+          <td>${a.is_admin ? '<span class="pill admin">TRUE</span>' : 'false'}</td>
+          <td><button onclick="setAdminRole('${a.username}', ${!a.is_admin})">${a.is_admin ? 'Revoke' : 'Make Admin'}</button></td>
+        </tr>`).join("");
+        $("acc-tbody").innerHTML = accRows || `<tr><td colspan="3">No accounts yet</td></tr>`;
+      }
+
+      const sp = await api("/api/admin/spawn-points");
+      if (sp.status === 200) {
+        const rows = (sp.data.spawn_points || []).map((p) => `<tr>
+          <td><b>${p.name}</b></td>
+          <td>${p.category}</td>
+          <td>${p.position.x.toFixed(1)}, ${p.position.y.toFixed(1)}, ${p.position.z.toFixed(1)}</td>
+          <td>${p.heading.toFixed(2)}</td>
+          <td>${p.created_by}</td>
+          <td>
+            <button class="primary" onclick="apiTarget('/api/admin/teleport',{x:${p.position.x},y:${p.position.y},z:${p.position.z},heading:${p.heading}})">TP</button>
+            <button class="danger" onclick="deleteSpawnPoint('${p.id}')">Del</button>
+          </td>
+        </tr>`).join("");
+        $("sp-tbody").innerHTML = rows || `<tr><td colspan="6">No custom spawn points saved yet</td></tr>`;
+      }
+
+      const bans = await api("/api/admin/bans");
+      if (bans.status === 200) {
+        const rows = (bans.data.bans || []).map((b) => `<tr>
+          <td>${b.username || b.account_id || "-"}</td>
+          <td><span class="pill err">${b.rule_id}</span></td>
+          <td>${b.reason}</td>
+          <td><button onclick="unbanUser('${b.username || ""}')">Unban</button></td>
+        </tr>`).join("");
+        $("ban-tbody").innerHTML = rows || `<tr><td colspan="4">No active bans</td></tr>`;
+      }
+    }
+
+    function selectPlayer(sid) {
+      selectedSessionId = sid;
+      refreshAll();
+    }
+
+    $("btn-connect").addEventListener("click", () => {
+      token = $("admin-token").value.trim();
+      sessionStorage.setItem("sixm_admin_token", token);
+      refreshAll();
+    });
+    $("btn-refresh").addEventListener("click", refreshAll);
+    $("btn-save-sp").addEventListener("click", async () => {
+      const name = $("sp-name").value.trim() || `Spawn ${new Date().toLocaleTimeString()}`;
+      const category = $("sp-cat").value;
+      await apiTarget("/api/admin/spawn-points", { name, category });
+      $("sp-name").value = "";
+      await refreshAll();
+    });
+
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+        document.querySelectorAll(".tab-pane").forEach((p) => p.classList.remove("active"));
+        btn.classList.add("active");
+        $("tab-" + btn.dataset.tab).classList.add("active");
+      });
+    });
+
+    refreshAll();
+  </script>
+</body>
+</html>
