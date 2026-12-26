@@ -201,6 +201,7 @@ struct EngineState {
     cached_local_model_hash: u64,
     tick_count: u64,
     pending_teleport: Option<(Vec3, Option<f32>, bool)>,
+    pending_handler_admin: Vec<AdminAction>,
     last_spawned_vehicle: Option<EntityHandle128>,
     seen_unknown_event_sigs: std::collections::HashSet<u64>,
 }
@@ -253,6 +254,7 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                 cached_local_model_hash: 0,
                 tick_count: 0,
                 pending_teleport: None,
+                pending_handler_admin: Vec::new(),
                 last_spawned_vehicle: None,
                 seen_unknown_event_sigs: std::collections::HashSet::new(),
             }),
@@ -923,7 +925,16 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                     }
                 }
                 GameTickCommand::AdminAction(action) => {
-                    self.apply_admin_action(&mut st, &mut ctx, ped, action);
+                    if matches!(
+                        action,
+                        AdminAction::GiveWeaponWithMods { .. }
+                            | AdminAction::SpawnVehicle { .. }
+                    ) && !can_invoke_script_resource_natives()
+                    {
+                        st.pending_handler_admin.push(action.clone());
+                    } else {
+                        self.apply_admin_action(&mut st, &mut ctx, ped, action);
+                    }
                 }
                 GameTickCommand::ApplyWorldEnvironment(env) => {
                     ctx.reset();
@@ -1003,6 +1014,13 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
             && (st.tick_count == 1 || st.tick_count % 10 == 0)
         {
             self.poll_unknown_game_events(&mut st, &mut ctx);
+        }
+
+        if can_invoke_script_resource_natives() && !st.pending_handler_admin.is_empty() {
+            let deferred = std::mem::take(&mut st.pending_handler_admin);
+            for action in &deferred {
+                self.apply_admin_action(&mut st, &mut ctx, ped, action);
+            }
         }
 
         if let Some((pos, heading, _)) = st.pending_teleport {
@@ -2095,6 +2113,32 @@ unsafe fn script_thread_has_handler(script_thread: *mut c_void) -> bool {
     res_count < 0x10000
 }
 
+/// Zero-syscall live check for an already-validated cached `GtaThread`:
+/// calls `vtable[4]` (`GetScriptHandler()`) directly and verifies the returned
+/// `CGameScriptHandler*` is non-null with a valid resource count (`< 0x10000`).
+#[cfg(all(windows, target_arch = "x86_64"))]
+unsafe fn cached_script_thread_still_has_handler(script_thread: *mut c_void) -> bool {
+    if script_thread.is_null() {
+        return false;
+    }
+    let vtable = *(script_thread as *const *const usize);
+    if vtable.is_null() {
+        return false;
+    }
+    let get_handler_addr = *vtable.add(4);
+    if get_handler_addr == 0 {
+        return false;
+    }
+    let get_handler: unsafe extern "C" fn(*mut c_void) -> *mut c_void =
+        std::mem::transmute(get_handler_addr);
+    let handler = get_handler(script_thread) as *const u8;
+    if handler.is_null() {
+        return false;
+    }
+    let res_count = *(handler.add(0x144) as *const u32);
+    res_count < 0x10000
+}
+
 unsafe extern "C" fn sixm_script_tick_detour(script_thread: *mut c_void) {
     let orig_addr = ORIG_SCRIPT_TICK.load(Ordering::Acquire);
     if orig_addr != 0 {
@@ -2105,22 +2149,17 @@ unsafe extern "C" fn sixm_script_tick_detour(script_thread: *mut c_void) {
     // Fast-path FPS guard + cached handler GtaThread:
     // Once we locate a GtaThread with a valid CGameScriptHandler, we cache its pointer and
     // pump on every 2nd tick of THAT exact thread (0 VirtualQuery syscalls -> full 33+ FPS,
-    // and 100% active CGameScriptHandler for CreatePed64 / RequestModel / CreateVehicleAsync!).
-    // Re-validate the cached thread only once every 128 pumps (~4s).
+    // and live-verified non-null CGameScriptHandler on EVERY pump!).
     let thread_addr = script_thread as usize;
     let cached = CACHED_HANDLER_THREAD.with(|c| c.get());
-    let (should_pump, is_cached_hit, need_revalidate) = if cached != 0 && thread_addr == cached {
+    let (should_pump, is_cached_hit) = if cached != 0 && thread_addr == cached {
         LAST_PUMP_MS.with(|c| c.set(0));
         let p = CACHED_HANDLER_PUMPS.with(|c| {
             let v = c.get().wrapping_add(1);
             c.set(v);
             v
         });
-        if p % 2 == 0 {
-            (true, true, p % 256 == 0)
-        } else {
-            (false, true, false)
-        }
+        (p % 2 == 0, true)
     } else {
         let n = LAST_PUMP_MS.with(|c| {
             let v = c.get().wrapping_add(1);
@@ -2130,14 +2169,15 @@ unsafe extern "C" fn sixm_script_tick_detour(script_thread: *mut c_void) {
         if cached == 0 {
             // Prime stride (17) discovers a valid handler GtaThread quickly without syscall spam;
             // still pump on n % 64 == 0 during early boot before any handler thread exists.
-            (n % 17 == 0 || n % 64 == 0, false, false)
-        } else if n % 1024 == 0 {
-            // Watchdog: if the cached GtaThread exited and stopped being called, clear it so we re-discover.
+            (n % 17 == 0 || n % 64 == 0, false)
+        } else if n >= 20_000 {
+            // Watchdog: if the cached GtaThread exited and stopped ticking for ~5s, re-discover.
             CACHED_HANDLER_THREAD.with(|c| c.set(0));
-            (false, false, false)
+            LAST_PUMP_MS.with(|c| c.set(0));
+            (false, false)
         } else {
             // Already have a cached handler thread; skip all other script threads at zero cost.
-            (false, false, false)
+            (false, false)
         }
     };
     if !should_pump {
@@ -2158,21 +2198,23 @@ unsafe extern "C" fn sixm_script_tick_detour(script_thread: *mut c_void) {
 
     #[cfg(all(windows, target_arch = "x86_64"))]
     let (has_handler, tls_slot, prev_thread) = {
-        let h = if is_cached_hit && !need_revalidate {
-            true
+        let valid = if is_cached_hit {
+            let ok = cached_script_thread_still_has_handler(script_thread);
+            if !ok {
+                CACHED_HANDLER_THREAD.with(|c| c.set(0));
+            }
+            ok
         } else {
-            let valid = script_thread_has_handler(script_thread);
-            if valid && !is_cached_hit {
+            let ok = script_thread_has_handler(script_thread);
+            if ok {
                 CACHED_HANDLER_THREAD.with(|c| c.set(thread_addr));
                 crate::append_log_line(&format!(
                     "[direct-scarlett] cached handler GtaThread=0x{thread_addr:x}"
                 ));
-            } else if !valid && is_cached_hit {
-                CACHED_HANDLER_THREAD.with(|c| c.set(0));
             }
-            valid
+            ok
         };
-        if h {
+        if valid {
             if let Some(slot) = tls_active_script_thread_slot() {
                 let prev = *slot;
                 *slot = script_thread;
@@ -2200,6 +2242,68 @@ unsafe extern "C" fn sixm_script_tick_detour(script_thread: *mut c_void) {
     IN_SIXM_TICK.with(|c| c.set(false));
 }
 
+/// Binary-verified RAGE 9 1.0.2.1 `CGame::LaunchBootFlow` (`RVA 0x021B8DF0`):
+/// At `0x021B8E60`: `mov edx, 0xBAAB6434 (joaat("BOOT_FLOW")); xor r8d, r8d; mov r9, rdi; mov [rsp+0x20], 0`
+/// At `0x021B8E70`: `E8 2B 0A 15 00` (`call LaunchUiApp(uiAppMgr, "BOOT_FLOW", ...)`).
+/// Patching those 5 bytes to NOPs skips the IIS ("Press X / A to Continue") boot screen cleanly:
+/// `WaitForBootFlow` (`0x021B7530`) immediately sees `IsUiAppActive("BOOT_FLOW") == false` and
+/// advances straight to state `0x10` (loading sliders -> Vice City) with zero manual button press!
+#[cfg(windows)]
+unsafe fn patch_skip_boot_flow(image_base: usize) {
+    if std::env::var("SIXM_SKIP_BOOT_FLOW").as_deref() == Ok("0") {
+        return;
+    }
+    const LAUNCH_BOOT_FLOW_SIG_RVA: usize = 0x021B_8E60;
+    const LAUNCH_BOOT_FLOW_CALL_RVA: usize = 0x021B_8E70;
+    const EXPECTED_PREFIX: [u8; 21] = [
+        0xBA, 0x34, 0x64, 0xAB, 0xBA, // mov edx, 0xBAAB6434 ("BOOT_FLOW")
+        0x45, 0x31, 0xC0, // xor r8d, r8d
+        0x49, 0x89, 0xF9, // mov r9, rdi
+        0xC6, 0x44, 0x24, 0x20, 0x00, // mov byte ptr [rsp+0x20], 0
+        0xE8, 0x2B, 0x0A, 0x15, 0x00, // call LaunchUiApp (0x023098A0)
+    ];
+
+    let sig_ptr = (image_base + LAUNCH_BOOT_FLOW_SIG_RVA) as *const u8;
+    let call_ptr = (image_base + LAUNCH_BOOT_FLOW_CALL_RVA) as *mut u8;
+    let slice = std::slice::from_raw_parts(sig_ptr, EXPECTED_PREFIX.len());
+    if slice != EXPECTED_PREFIX {
+        crate::append_log_line(&format!(
+            "[boot-skip] signature mismatch at 0x{:x} (already patched or different build)",
+            sig_ptr as usize
+        ));
+        return;
+    }
+
+    extern "system" {
+        fn VirtualProtect(
+            lp_address: *mut c_void,
+            dw_size: usize,
+            fl_new_protect: u32,
+            lpfl_old_protect: *mut u32,
+        ) -> i32;
+        fn FlushInstructionCache(
+            h_process: *mut c_void,
+            lp_base_address: *const c_void,
+            dw_size: usize,
+        ) -> i32;
+        fn GetCurrentProcess() -> *mut c_void;
+    }
+    const PAGE_EXECUTE_READWRITE: u32 = 0x40;
+    let mut old_prot: u32 = 0;
+    if VirtualProtect(call_ptr as *mut c_void, 5, PAGE_EXECUTE_READWRITE, &mut old_prot) != 0 {
+        std::ptr::write_bytes(call_ptr, 0x90, 5);
+        let _ = FlushInstructionCache(GetCurrentProcess(), call_ptr as *const c_void, 5);
+        let mut tmp: u32 = 0;
+        let _ = VirtualProtect(call_ptr as *mut c_void, 5, old_prot, &mut tmp);
+        crate::append_log_line(&format!(
+            "[boot-skip] patched CGame::LaunchBootFlow (0x{:x}) -> 5x NOP (IIS Press-X screen disabled!)",
+            call_ptr as usize
+        ));
+    } else {
+        crate::append_log_line("[boot-skip] VirtualProtect failed for LaunchBootFlow patch");
+    }
+}
+
 pub struct DirectScarlettDriver {
     engine: DirectScarlettEngine<DirectRvaNativeInvoker>,
     _detour: Option<X64TrampolineDetour>,
@@ -2212,6 +2316,12 @@ impl DirectScarlettDriver {
         }
         let image_base = locate_scarlett_image_base(&SCARLETT_PROFILE)?;
         let invoker = DirectRvaNativeInvoker::new(image_base);
+
+        // Skip IIS ("Press X / A") boot flow screen automatically on SIXM client launch
+        #[cfg(windows)]
+        unsafe {
+            patch_skip_boot_flow(image_base);
+        }
 
         // Install 19-byte trampoline detour on `script_tick` (RVA 0x03DE2550)
         #[cfg(windows)]
