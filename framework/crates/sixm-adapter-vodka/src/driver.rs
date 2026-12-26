@@ -1076,15 +1076,16 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
 
             if model_ready {
                 // Binary-verified RAGE 9 1.0.2.1 PED::_CREATE_PED_WITH_FLAGS (0x04BC9040) 12-slot ABI:
-                // [+0x00]=u64 model_hash, [+0x08..+0x18]=ScrVec3 pos, [+0x18]=f32 heading,
-                // [+0x20]=bool isNet, [+0x28]=bool bScriptHostPed, [+0x30]=bool, [+0x38]=u64,
-                // [+0x40]=bool, [+0x48]=u64, [+0x50]=u64, [+0x58]=u32 flags -> ret[0]=handle
+                // [+0x00]=u64 model_hash (lo32 read by mov ecx,[rax]), [+0x08..+0x18]=ScrVec3 pos,
+                // [+0x18]=f32 heading, [+0x20]=bool isNet (false), [+0x28]=bool bScriptHostPed (false:
+                // avoids CGameScriptHandler::RegisterResource crash on non-mission threads),
+                // [+0x30]=bool, [+0x38]=u64, [+0x40]=bool, [+0x48]=u64, [+0x50]=u64, [+0x58]=u32 -> ret[0]=handle
                 ctx.reset();
                 ctx.push_u64(effective_model_hash);
                 ctx.push_vec3(transform.position);
                 ctx.push_f32(transform.heading);
                 ctx.push_bool(false);
-                ctx.push_bool(true);
+                ctx.push_bool(false);
                 ctx.push_bool(false);
                 ctx.push_u64(0);
                 ctx.push_bool(false);
@@ -1987,7 +1988,14 @@ unsafe fn script_thread_has_handler(script_thread: *mut c_void) -> bool {
     }
     let get_handler: unsafe extern "C" fn(*mut c_void) -> *mut c_void =
         std::mem::transmute(get_handler_addr);
-    !get_handler(script_thread).is_null()
+    let handler = get_handler(script_thread) as *const u8;
+    if handler.is_null() {
+        return false;
+    }
+    // Binary-verified (0x04BEC3D0): valid CGameScriptHandler has resource count at +0x144
+    // (sentinel/static dummy handlers have 0xFFFFFFFF -> reject them!).
+    let res_count = *(handler.add(0x144) as *const u32);
+    res_count < 0x10000
 }
 
 unsafe extern "C" fn sixm_script_tick_detour(script_thread: *mut c_void) {
