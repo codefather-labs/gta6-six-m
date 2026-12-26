@@ -1113,43 +1113,47 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                     }
                 };
 
-                ctx.reset();
-                ctx.push_handle(handle);
-                ctx.push_bool(true);
-                ctx.push_bool(true);
-                self.invoker
-                    .invoke(NativeId::SetEntityAsMissionEntity, &mut ctx);
-
-                ctx.reset();
-                ctx.push_handle(handle);
-                ctx.push_bool(true);
-                self.invoker
-                    .invoke(NativeId::SetBlockingOfNonTemporaryEvents, &mut ctx);
-
-                ctx.reset();
-                ctx.push_handle(handle);
-                self.invoker
-                    .invoke(NativeId::ClearPedTasksImmediately, &mut ctx);
-
-                self.apply_entity_transform(&mut ctx, handle, transform);
-
+                // Only invoke 128-bit EntityHandle128 natives when hi != 0 (genuine EntityHandle128);
+                // CreatePedWithFlags returns a 64-bit handle (hi == 0) in RAGE 9 1.0.2.1!
                 let mut equipped_wep = 0u32;
-                if let Some(wh) = pending_weapon {
-                    if wh != 0 && wh != 0x5595_784F {
-                        ctx.reset();
-                        ctx.push_handle(handle);
-                        ctx.push_u32(wh);
-                        ctx.push_i32(0);
-                        self.invoker
-                            .invoke(NativeId::GiveWeaponCollectionToPed, &mut ctx);
+                if handle.hi != 0 || ORIG_SCRIPT_TICK.load(Ordering::Acquire) == 0 {
+                    ctx.reset();
+                    ctx.push_handle(handle);
+                    ctx.push_bool(true);
+                    ctx.push_bool(true);
+                    self.invoker
+                        .invoke(NativeId::SetEntityAsMissionEntity, &mut ctx);
 
-                        ctx.reset();
-                        ctx.push_handle(handle);
-                        ctx.push_u32(wh);
-                        ctx.push_bool(true);
-                        self.invoker
-                            .invoke(NativeId::SetCurrentPedWeapon, &mut ctx);
-                        equipped_wep = wh;
+                    ctx.reset();
+                    ctx.push_handle(handle);
+                    ctx.push_bool(true);
+                    self.invoker
+                        .invoke(NativeId::SetBlockingOfNonTemporaryEvents, &mut ctx);
+
+                    ctx.reset();
+                    ctx.push_handle(handle);
+                    self.invoker
+                        .invoke(NativeId::ClearPedTasksImmediately, &mut ctx);
+
+                    self.apply_entity_transform(&mut ctx, handle, transform);
+
+                    if let Some(wh) = pending_weapon {
+                        if wh != 0 && wh != 0x5595_784F {
+                            ctx.reset();
+                            ctx.push_handle(handle);
+                            ctx.push_u32(wh);
+                            ctx.push_i32(0);
+                            self.invoker
+                                .invoke(NativeId::GiveWeaponCollectionToPed, &mut ctx);
+
+                            ctx.reset();
+                            ctx.push_handle(handle);
+                            ctx.push_u32(wh);
+                            ctx.push_bool(true);
+                            self.invoker
+                                .invoke(NativeId::SetCurrentPedWeapon, &mut ctx);
+                            equipped_wep = wh;
+                        }
                     }
                 }
 
