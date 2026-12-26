@@ -1553,6 +1553,63 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                         .as_deref()
                         .map(|n| n.to_ascii_lowercase().contains("bot"))
                         .unwrap_or(false);
+                    if is_idle && should_notify && !is_bot {
+                        // Automatically apply this character's persisted isolated contour (cash, health, armor, stats, relationships)
+                        let cid_opt = self
+                            .sessions
+                            .read()
+                            .unwrap()
+                            .get(&session_id)
+                            .and_then(|s| s.character_id);
+                        if let Some(cid) = cid_opt {
+                            if let Ok(ch) = self.domain.get_character(cid) {
+                                let _ = dispatch_admin_to_session(
+                                    self,
+                                    Some(session_id),
+                                    sixm_protocol::AdminAction::SetCash {
+                                        amount: ch.cash.clamp(0, i32::MAX as i64) as i32,
+                                    },
+                                    "contour_cash",
+                                );
+                                let _ = dispatch_admin_to_session(
+                                    self,
+                                    Some(session_id),
+                                    sixm_protocol::AdminAction::SetHealth { health: ch.health },
+                                    "contour_health",
+                                );
+                                if let Ok(Some(ct)) = self.domain.storage().load_character_contour(cid) {
+                                    let _ = dispatch_admin_to_session(
+                                        self,
+                                        Some(session_id),
+                                        sixm_protocol::AdminAction::SetCharacterStats {
+                                            max_health: Some(ct.max_health),
+                                            armour: Some(ch.armor as f32),
+                                            stamina_delta: Some(ct.stamina),
+                                            temperament: Some(ct.temperament),
+                                            character_hash: ct.model_hash,
+                                            probe_id: Some(format!("contour-{}", ct.skin_name)),
+                                        },
+                                        "contour_stats",
+                                    );
+                                    let _ = dispatch_admin_to_session(
+                                        self,
+                                        Some(session_id),
+                                        sixm_protocol::AdminAction::SetRelationship {
+                                            level: Some(ct.relationship_level),
+                                            state: Some(ct.relationship_state),
+                                            perschar_hash: Some(0x0B02_9D4D),
+                                            perschar_score: Some(ct.relationship_level),
+                                            group_relationship: None,
+                                            group1_hash: None,
+                                            group2_hash: None,
+                                            probe_id: Some(format!("contour-rel-{}", ct.skin_name)),
+                                        },
+                                        "contour_relationship",
+                                    );
+                                }
+                            }
+                        }
+                    }
                     if should_notify && !is_bot {
                         let cb_url = std::env::var("SIXM_HARNESS_CALLBACK_URL")
                             .ok()
