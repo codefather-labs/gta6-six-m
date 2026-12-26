@@ -24,6 +24,22 @@ pub struct CustomSpawnPoint {
     pub created_at_ms: i64,
 }
 
+/// Per-character isolated gameplay contour (skin, spawn zone, stats, temperament & relationships).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CharacterContourState {
+    pub character_id: Uuid,
+    pub skin_name: String,
+    pub model_hash: u32,
+    pub spawn_label: String,
+    pub max_health: i32,
+    pub stamina: f32,
+    pub temperament: f32,
+    pub relationship_level: i32,
+    pub relationship_state: i32,
+    pub relationship_partner: String,
+    pub status_note: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Character {
     pub id: Uuid,

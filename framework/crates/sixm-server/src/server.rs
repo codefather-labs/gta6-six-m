@@ -1,4 +1,4 @@
-use crate::anticheat::{
+﻿use crate::anticheat::{
     anticheat_rule_catalog, is_reserved_client_game_event, is_reserved_client_resource_event,
     spawn_anticheat_worker, AntiCheatConfig, AntiCheatSignal, AuthorizedGrant, BanRecord,
     BanRegistry, BanVerdict, ViolationAuditLog,
@@ -732,7 +732,7 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                             let _ = self.domain.storage().set_account_admin(&username, true);
                         }
                         let is_admin = acc.is_admin;
-                        // P0: Single-session exclusivity per account_id — kick any older duplicate session
+                        // P0: Single-session exclusivity per account_id â€” kick any older duplicate session
                         let dup_kicks: Vec<(BoundedSessionTx, Arc<Mutex<Option<oneshot::Sender<String>>>>)> = {
                             let sessions = self.sessions.read().unwrap();
                             sessions
@@ -877,6 +877,10 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                             s.character_id = Some(c.id);
                             s.display_name = Some(c.full_name());
                             s.transform = c.transform;
+                            s.model_hash = saved_appearance
+                                .as_ref()
+                                .map(|a| a.model_hash)
+                                .unwrap_or(0);
                             s.appearance = saved_appearance;
                             s.health = c.health;
                             s.armor = c.armor;
@@ -3680,7 +3684,7 @@ async fn handle_admin_spawn_vehicle<S: StoragePort + 'static>(
 struct AdminSpawnPedRequest {
     #[serde(default)]
     session_id: Option<Uuid>,
-    /// Ped model hash hex (e.g. "0x1580ce30") — defaults to verified GTA VI male NPC `0x1580ce30`.
+    /// Ped model hash hex (e.g. "0x1580ce30") â€” defaults to verified GTA VI male NPC `0x1580ce30`.
     #[serde(default)]
     model_hash: Option<String>,
     /// Optional GTA VI animal species name (e.g. "alligator", "dog", "boar", "deer", "flamingo", "bear", "panther", "iguana", "raccoon", "shark", "horse").
@@ -4310,6 +4314,286 @@ async fn handle_admin_accounts_role<S: StoragePort + 'static>(
             Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
         ),
     }
+}
+
+#[derive(Debug, Deserialize)]
+struct ProvisionInventoryItem {
+    item_id: String,
+    label: String,
+    quantity: u32,
+    weight_grams: u32,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProvisionUserContourRequest {
+    username: String,
+    #[serde(default)]
+    global_user_id: Option<Uuid>,
+    #[serde(default)]
+    is_admin: bool,
+    first_name: String,
+    last_name: String,
+    skin_name: String,
+    model_hash: u32,
+    #[serde(default)]
+    apparel_hashes: Vec<u32>,
+    spawn_label: String,
+    spawn_x: f32,
+    spawn_y: f32,
+    spawn_z: f32,
+    spawn_heading: f32,
+    cash: i64,
+    bank: i64,
+    #[serde(default = "default_job_id")]
+    job_id: String,
+    #[serde(default = "default_job_grade")]
+    job_grade: u16,
+    #[serde(default = "default_hp")]
+    health: u16,
+    #[serde(default)]
+    armor: u16,
+    #[serde(default = "default_max_hp")]
+    max_health: i32,
+    #[serde(default = "default_stamina")]
+    stamina: f32,
+    #[serde(default)]
+    temperament: f32,
+    #[serde(default)]
+    relationship_level: i32,
+    #[serde(default)]
+    relationship_state: i32,
+    #[serde(default)]
+    relationship_partner: String,
+    #[serde(default)]
+    status_note: String,
+    #[serde(default)]
+    inventory: Vec<ProvisionInventoryItem>,
+    #[serde(default)]
+    businesses: Vec<String>,
+    #[serde(default)]
+    properties: Vec<String>,
+    #[serde(default)]
+    vehicles: Vec<String>,
+}
+
+fn default_job_id() -> String { "civilian".into() }
+fn default_job_grade() -> u16 { 1 }
+fn default_hp() -> u16 { 100 }
+fn default_max_hp() -> i32 { 200 }
+fn default_stamina() -> f32 { 100.0 }
+
+async fn handle_admin_users_provision<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<ProvisionUserContourRequest>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let now_ms = Utc::now().timestamp_millis();
+    let acc_res = if let Some(uid) = req.global_user_id {
+        state.domain.authenticate_or_register_with_id(uid, &req.username)
+    } else {
+        state.domain.authenticate_or_register(&req.username)
+    };
+    let acc = match acc_res {
+        Ok(a) => a,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+            );
+        }
+    };
+    let _ = state.domain.storage().set_account_admin(&acc.username, req.is_admin);
+
+    // Find existing character or create a new one for this account
+    let existing = state.domain.list_characters(acc.id).unwrap_or_default();
+    let character = if let Some(c) = existing.into_iter().find(|c| {
+        c.first_name.eq_ignore_ascii_case(&req.first_name)
+            && c.last_name.eq_ignore_ascii_case(&req.last_name)
+    }) {
+        c
+    } else {
+        match state.domain.create_character(acc.id, &req.first_name, &req.last_name) {
+            Ok(c) => c,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+                );
+            }
+        }
+    };
+
+    // Apply isolated spawn transform, health, armor, balances, job, appearance, contour, inventory, assets & vehicles
+    let tf = EntityTransform {
+        position: Vec3 {
+            x: req.spawn_x,
+            y: req.spawn_y,
+            z: req.spawn_z,
+        },
+        heading: req.spawn_heading,
+        on_foot: true,
+        ..Default::default()
+    };
+    let _ = state.domain.storage().update_character_transform(character.id, tf, req.health, req.armor);
+    let _ = state.domain.storage().set_character_balances(character.id, req.cash, req.bank);
+    let _ = state.domain.storage().update_character_job(character.id, &req.job_id, req.job_grade);
+
+    let appearance = sixm_protocol::PlayerAppearanceState {
+        model_hash: req.model_hash,
+        apparel_hashes: req.apparel_hashes.clone(),
+        version: 1,
+    };
+    let _ = state.domain.storage().save_character_appearance(character.id, &appearance);
+
+    let contour = rp_domain::CharacterContourState {
+        character_id: character.id,
+        skin_name: req.skin_name.clone(),
+        model_hash: req.model_hash,
+        spawn_label: req.spawn_label.clone(),
+        max_health: req.max_health,
+        stamina: req.stamina,
+        temperament: req.temperament,
+        relationship_level: req.relationship_level,
+        relationship_state: req.relationship_state,
+        relationship_partner: req.relationship_partner.clone(),
+        status_note: req.status_note.clone(),
+    };
+    let _ = state.domain.storage().save_character_contour(&contour);
+
+    // Save named custom spawn point for this user contour
+    let sp = rp_domain::CustomSpawnPoint {
+        id: Uuid::new_v4(),
+        name: req.spawn_label.clone(),
+        category: "user_contour".into(),
+        x: req.spawn_x,
+        y: req.spawn_y,
+        z: req.spawn_z,
+        heading: req.spawn_heading,
+        created_by: acc.username.clone(),
+        created_at_ms: now_ms,
+    };
+    let _ = state.domain.storage().save_spawn_point(&sp);
+
+    // Seed isolated inventory items
+    for it in &req.inventory {
+        let _ = state.domain.storage().upsert_inventory_item(
+            character.id,
+            &rp_domain::InventoryItem {
+                item_id: it.item_id.clone(),
+                label: it.label.clone(),
+                quantity: it.quantity,
+                weight_grams: it.weight_grams,
+            },
+        );
+    }
+
+    let player_key = acc.username.clone();
+    // Seed owned businesses
+    for biz_id in &req.businesses {
+        if let Ok(rec) = state.catalog.assign_business(&player_key, biz_id, now_ms) {
+            let _ = state.domain.storage().save_owned_asset(&PersistedOwnedAssetRow {
+                player_key: player_key.clone(),
+                asset_id: rec.id,
+                name: rec.name,
+                kind: rec.kind,
+                assigned_at_ms: rec.assigned_at_ms,
+            });
+        }
+    }
+    // Seed owned properties
+    for prop_id in &req.properties {
+        if let Ok(rec) = state.catalog.assign_property(&player_key, prop_id, now_ms) {
+            let _ = state.domain.storage().save_owned_asset(&PersistedOwnedAssetRow {
+                player_key: player_key.clone(),
+                asset_id: rec.id,
+                name: rec.name,
+                kind: rec.kind,
+                assigned_at_ms: rec.assigned_at_ms,
+            });
+        }
+    }
+    // Seed assigned vehicles
+    for veh_model in &req.vehicles {
+        if let Ok((matched_key, model_hash)) = state.catalog.validate_vehicle_spawn(veh_model, &[], false) {
+            let rec = state.catalog.assign_vehicle(
+                &player_key,
+                crate::catalog::OwnedVehicleRecord {
+                    model: matched_key.clone(),
+                    model_hash: format!("0x{model_hash:08x}"),
+                    mod_hashes: vec![],
+                    primary_colour: None,
+                    secondary_colour: None,
+                    livery: None,
+                    assigned_at_ms: now_ms,
+                },
+            );
+            let _ = state.domain.storage().save_owned_vehicle(&PersistedOwnedVehicleRow {
+                player_key: player_key.clone(),
+                model: rec.model,
+                model_hash: rec.model_hash,
+                mod_hashes_json: "[]".into(),
+                primary_colour: None,
+                secondary_colour: None,
+                livery: None,
+                assigned_at_ms: rec.assigned_at_ms,
+            });
+        }
+    }
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok": true,
+            "account_id": acc.id,
+            "username": acc.username,
+            "is_admin": req.is_admin,
+            "character_id": character.id,
+            "contour": contour,
+        })),
+    )
+}
+
+async fn handle_admin_users_contours<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+) -> Json<serde_json::Value> {
+    let accounts = state.domain.storage().list_accounts().unwrap_or_default();
+    let contours = state.domain.storage().list_character_contours().unwrap_or_default();
+    let mut out = Vec::new();
+    for acc in accounts {
+        let chars = state.domain.list_characters(acc.id).unwrap_or_default();
+        for c in chars {
+            let contour = contours.iter().find(|k| k.character_id == c.id).cloned();
+            if contour.is_none() {
+                continue;
+            }
+            let inv = state.domain.get_inventory(c.id).ok();
+            let appearance = state.domain.storage().load_character_appearance(c.id).ok().flatten();
+            let assets = state.catalog.player_assets(&acc.username);
+            out.push(serde_json::json!({
+                "account_id": acc.id,
+                "username": acc.username,
+                "is_admin": acc.is_admin,
+                "character_id": c.id,
+                "full_name": c.full_name(),
+                "job_id": c.job_id,
+                "job_grade": c.job_grade,
+                "cash": c.cash,
+                "bank": c.bank,
+                "health": c.health,
+                "armor": c.armor,
+                "spawn": {
+                    "x": c.transform.position.x,
+                    "y": c.transform.position.y,
+                    "z": c.transform.position.z,
+                    "heading": c.transform.heading,
+                },
+                "appearance": appearance,
+                "contour": contour,
+                "inventory": inv,
+                "owned_assets": assets,
+            }));
+        }
+    }
+    Json(serde_json::json!({ "ok": true, "count": out.len(), "users": out }))
 }
 
 async fn handle_admin_delete_vehicle<S: StoragePort + 'static>(
@@ -5160,6 +5444,8 @@ pub fn build_router<S: StoragePort + 'static>(state: Arc<RpServerState<S>>) -> R
         )
         .route("/api/admin/accounts", get(handle_admin_accounts_list::<S>))
         .route("/api/admin/accounts/role", post(handle_admin_accounts_role::<S>))
+        .route("/api/admin/users/contours", get(handle_admin_users_contours::<S>))
+        .route("/api/admin/users/provision", post(handle_admin_users_provision::<S>))
         .route("/api/admin/probe/record", post(handle_admin_probe_record::<S>))
         .route("/api/admin/missions/suppress", post(handle_admin_missions_suppress::<S>))
         .route("/api/admin/scripts/list", post(handle_admin_scripts_list::<S>))

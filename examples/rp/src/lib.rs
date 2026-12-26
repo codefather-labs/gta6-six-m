@@ -9,7 +9,8 @@ pub mod storage;
 pub use commands::{parse_chat_input, ParsedChatInput};
 pub use error::DomainError;
 pub use models::{
-    Account, Character, CurrencyKind, CustomSpawnPoint, Inventory, InventoryItem, LedgerEntry,
+    Account, Character, CharacterContourState, CurrencyKind, CustomSpawnPoint, Inventory,
+    InventoryItem, LedgerEntry,
 };
 pub use resources::{ResourceBus, ResourceEvent};
 pub use service::RpDomainService;

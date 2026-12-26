@@ -1,6 +1,7 @@
 use crate::error::DomainError;
 use crate::models::{
-    Account, Character, CurrencyKind, CustomSpawnPoint, Inventory, InventoryItem, LedgerEntry,
+    Account, Character, CharacterContourState, CurrencyKind, CustomSpawnPoint, Inventory,
+    InventoryItem, LedgerEntry,
 };
 use sixm_protocol::{EntityTransform, Vec3};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -206,6 +207,30 @@ pub trait StoragePort: Send + Sync {
     fn delete_spawn_point(&self, _id: Uuid) -> Result<bool, DomainError> {
         Ok(false)
     }
+
+    fn set_character_balances(
+        &self,
+        _character_id: Uuid,
+        _cash: i64,
+        _bank: i64,
+    ) -> Result<(), DomainError> {
+        Ok(())
+    }
+
+    fn save_character_contour(&self, _contour: &CharacterContourState) -> Result<(), DomainError> {
+        Ok(())
+    }
+
+    fn load_character_contour(
+        &self,
+        _character_id: Uuid,
+    ) -> Result<Option<CharacterContourState>, DomainError> {
+        Ok(None)
+    }
+
+    fn list_character_contours(&self) -> Result<Vec<CharacterContourState>, DomainError> {
+        Ok(Vec::new())
+    }
 }
 
 pub struct SqliteStorage {
@@ -356,6 +381,19 @@ impl SqliteStorage {
                 heading REAL NOT NULL,
                 created_by TEXT NOT NULL,
                 created_at_ms INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS character_contours (
+                character_id TEXT PRIMARY KEY,
+                skin_name TEXT NOT NULL,
+                model_hash INTEGER NOT NULL,
+                spawn_label TEXT NOT NULL,
+                max_health INTEGER NOT NULL,
+                stamina REAL NOT NULL,
+                temperament REAL NOT NULL,
+                relationship_level INTEGER NOT NULL,
+                relationship_state INTEGER NOT NULL,
+                relationship_partner TEXT NOT NULL,
+                status_note TEXT NOT NULL
             );
             ",
         )
@@ -1221,5 +1259,109 @@ impl StoragePort for SqliteStorage {
             )
             .map_err(|e| DomainError::Storage(e.to_string()))?;
         Ok(removed > 0)
+    }
+
+    fn set_character_balances(
+        &self,
+        character_id: Uuid,
+        cash: i64,
+        bank: i64,
+    ) -> Result<(), DomainError> {
+        let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        conn.execute(
+            "UPDATE characters SET cash = ?1, bank = ?2 WHERE id = ?3",
+            params![cash.max(0), bank.max(0), character_id.to_string()],
+        )
+        .map_err(|e| DomainError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    fn save_character_contour(&self, contour: &CharacterContourState) -> Result<(), DomainError> {
+        let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        conn.execute(
+            "INSERT OR REPLACE INTO character_contours
+             (character_id, skin_name, model_hash, spawn_label, max_health, stamina, temperament, relationship_level, relationship_state, relationship_partner, status_note)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                contour.character_id.to_string(),
+                contour.skin_name,
+                contour.model_hash as i64,
+                contour.spawn_label,
+                contour.max_health,
+                contour.stamina,
+                contour.temperament,
+                contour.relationship_level,
+                contour.relationship_state,
+                contour.relationship_partner,
+                contour.status_note
+            ],
+        )
+        .map_err(|e| DomainError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    fn load_character_contour(
+        &self,
+        character_id: Uuid,
+    ) -> Result<Option<CharacterContourState>, DomainError> {
+        let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        conn.query_row(
+            "SELECT character_id, skin_name, model_hash, spawn_label, max_health, stamina, temperament, relationship_level, relationship_state, relationship_partner, status_note
+             FROM character_contours WHERE character_id = ?1",
+            params![character_id.to_string()],
+            |r| {
+                let id_str: String = r.get(0)?;
+                let mh: i64 = r.get(2)?;
+                Ok(CharacterContourState {
+                    character_id: Uuid::parse_str(&id_str).unwrap_or(character_id),
+                    skin_name: r.get(1)?,
+                    model_hash: mh as u32,
+                    spawn_label: r.get(3)?,
+                    max_health: r.get(4)?,
+                    stamina: r.get(5)?,
+                    temperament: r.get(6)?,
+                    relationship_level: r.get(7)?,
+                    relationship_state: r.get(8)?,
+                    relationship_partner: r.get(9)?,
+                    status_note: r.get(10)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| DomainError::Storage(e.to_string()))
+    }
+
+    fn list_character_contours(&self) -> Result<Vec<CharacterContourState>, DomainError> {
+        let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT character_id, skin_name, model_hash, spawn_label, max_health, stamina, temperament, relationship_level, relationship_state, relationship_partner, status_note
+                 FROM character_contours",
+            )
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |r| {
+                let id_str: String = r.get(0)?;
+                let mh: i64 = r.get(2)?;
+                Ok(CharacterContourState {
+                    character_id: Uuid::parse_str(&id_str).unwrap_or_default(),
+                    skin_name: r.get(1)?,
+                    model_hash: mh as u32,
+                    spawn_label: r.get(3)?,
+                    max_health: r.get(4)?,
+                    stamina: r.get(5)?,
+                    temperament: r.get(6)?,
+                    relationship_level: r.get(7)?,
+                    relationship_state: r.get(8)?,
+                    relationship_partner: r.get(9)?,
+                    status_note: r.get(10)?,
+                })
+            })
+            .map_err(|e| DomainError::Storage(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| DomainError::Storage(e.to_string()))?);
+        }
+        Ok(out)
     }
 }
