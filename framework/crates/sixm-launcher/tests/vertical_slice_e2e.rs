@@ -58,6 +58,7 @@ async fn vertical_slice_one_full_e2e_server_bots_staged_asi_and_sixm_nui_host() 
         angular_speed_rad_s: 1.0,
         prefix: "SliceBot".into(),
         emit_rp_chat: false,
+        pvp_duel: false,
     })
     .await
     .unwrap();

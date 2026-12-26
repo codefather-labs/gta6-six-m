@@ -1,4 +1,5 @@
 pub mod backend;
+pub mod boot_watch;
 pub mod detour;
 pub mod driver;
 pub mod events;
@@ -317,6 +318,21 @@ pub extern "system" fn DllMain(
         if std::env::var("RP_VODKA_LOG_FILE").is_err() {
             if let Some(log) = ini.get("log_file") {
                 std::env::set_var("RP_VODKA_LOG_FILE", log);
+            }
+        }
+        if std::env::var("SIXM_HARNESS_CALLBACK_URL").is_err() {
+            if let Some(cb) = ini.get("harness_callback_url") {
+                std::env::set_var("SIXM_HARNESS_CALLBACK_URL", cb);
+            }
+        }
+        if std::env::var("SIXM_BOOT_STAGE_TIMEOUT_SECS").is_err() {
+            if let Some(t) = ini.get("boot_stage_timeout_secs") {
+                std::env::set_var("SIXM_BOOT_STAGE_TIMEOUT_SECS", t);
+            }
+        }
+        if std::env::var("SIXM_BOOT_BYPASS_MODE").is_err() {
+            if let Some(m) = ini.get("boot_bypass_mode") {
+                std::env::set_var("SIXM_BOOT_BYPASS_MODE", m);
             }
         }
         let autostart = std::env::var("RP_VODKA_AUTOSTART").unwrap_or_default() == "1"

@@ -160,8 +160,10 @@ pub fn stage_asi_adapter(
     })
 }
 
-/// Builds a SixM direct-start VODKA launch plan with `LARP_NO_MODS=0`, `LARP_MODS_DIR`,
-/// `LARP_MODS_DIR_ONLY=1`, and `RP_VODKA_AUTOSTART=1`.
+/// Builds a SixM direct-start zero-UAC VODKA launch plan (`vodka.exe run --execute --console <model> <game_exe> -- -skipToIIS`)
+/// with `LARP_GAME_DIR`, `LARP_MODS_DIR`, `LARP_DATA_DIR` / `LARP_CACHE_DIR` (reusing the user's
+/// `app.skuza.vodka` savegame & shader cache when present), `LARP_RESOLUTION`, `SIXM_BOOT_BYPASS_MODE=native_param`,
+/// and `RP_VODKA_AUTOSTART=1`.
 pub fn build_launch_plan(
     install: &DetectedInstall,
     variant: RunnerVariant,
@@ -180,13 +182,55 @@ pub fn build_launch_plan(
         .as_ref()
         .ok_or_else(|| format!("Game/game_scarlett_master.exe not found in {:?}", install.game_root))?;
 
+    let game_dir = install.game_root.join("Game");
+    let console_model =
+        std::env::var("SIXM_VODKA_CONSOLE").unwrap_or_else(|_| "series-s".to_string());
+    let resolution =
+        std::env::var("LARP_RESOLUTION").unwrap_or_else(|_| "2560x1440".to_string());
+
     let mut env = BTreeMap::new();
+    env.insert(
+        "LARP_GAME_DIR".into(),
+        game_dir.to_string_lossy().into_owned(),
+    );
     env.insert("LARP_NO_MODS".into(), "0".into());
     env.insert("LARP_MODS_DIR_ONLY".into(), "1".into());
     env.insert(
         "LARP_MODS_DIR".into(),
         mods_dir.as_ref().to_string_lossy().into_owned(),
     );
+
+    // Reuse existing VODKA user data (savegame + accepted legal terms) & pre-compiled shader cache
+    // from `%APPDATA%\app.skuza.vodka` when present so boot skips Legal Terms & cold shader compile.
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let vodka_appdata = PathBuf::from(appdata).join("app.skuza.vodka");
+        let data_dir = vodka_appdata.join("data");
+        let cache_dir = vodka_appdata.join("cache");
+        if data_dir.exists() {
+            env.insert(
+                "LARP_DATA_DIR".into(),
+                data_dir.to_string_lossy().into_owned(),
+            );
+        }
+        if cache_dir.exists() {
+            env.insert(
+                "LARP_CACHE_DIR".into(),
+                cache_dir.to_string_lossy().into_owned(),
+            );
+        }
+    }
+
+    env.insert("LARP_RESOLUTION".into(), resolution);
+    env.insert("LARP_RAIN_FIX".into(), "1".into());
+    env.insert("LARP_ASYNC_COMPUTE".into(), "1".into());
+    env.insert("LARP_VSYNC".into(), "0".into());
+    env.insert("SIXM_BOOT_BYPASS_MODE".into(), "native_param".into());
+    env.insert("SIXM_BOOT_STAGE_TIMEOUT_SECS".into(), "60".into());
+    if let Ok(cb) = std::env::var("SIXM_HARNESS_CALLBACK_URL") {
+        if !cb.trim().is_empty() {
+            env.insert("SIXM_HARNESS_CALLBACK_URL".into(), cb);
+        }
+    }
     env.insert("RP_VODKA_AUTOSTART".into(), "1".into());
     env.insert("RP_SERVER_URL".into(), server_ws_url.to_string());
     env.insert("RP_NUI_IPC_BIND".into(), nui_ipc_bind.to_string());
@@ -203,8 +247,12 @@ pub fn build_launch_plan(
         executable: runner.clone(),
         args: vec![
             "run".into(),
-            game_exe.to_string_lossy().into_owned(),
             "--execute".into(),
+            "--console".into(),
+            console_model,
+            game_exe.to_string_lossy().into_owned(),
+            "--".into(),
+            "-skipToIIS".into(),
         ],
         env,
     })

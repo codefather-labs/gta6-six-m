@@ -2228,174 +2228,12 @@ unsafe extern "C" fn sixm_script_tick_detour(script_thread: *mut c_void) {
     IN_SIXM_TICK.with(|c| c.set(false));
 }
 
-/// Auto-confirm the GTA VI 1.0.2.1 IIS ("Press X / A to Continue") boot screen from inside
-/// the elevated `vodka.exe` process using `SendInput` (`VK_RETURN`, scan code `0x1C`, which
-/// `VodkaLauncher/bindings.ini` maps to Xbox `A` / PlayStation `X`).
-/// Strictly gated:
-/// - Only fires while `LOCAL_PED_SPAWNED == false` (stops immediately once world loads).
-/// - Only fires when `GetForegroundWindow()` belongs to this `vodka.exe` process (never types into other apps).
-/// - Opt-out via `SIXM_SKIP_BOOT_FLOW=0`.
-#[cfg(windows)]
-fn spawn_boot_flow_auto_confirm(_image_base: usize) {
-    if std::env::var("SIXM_SKIP_BOOT_FLOW").as_deref() == Ok("0") {
-        return;
-    }
-    std::thread::spawn(move || {
-        #[repr(C)]
-        #[derive(Clone, Copy)]
-        struct KeybdInput {
-            w_vk: u16,
-            w_scan: u16,
-            dw_flags: u32,
-            time: u32,
-            dw_extra_info: usize,
-        }
-        #[repr(C)]
-        #[derive(Clone, Copy)]
-        struct InputUnion {
-            ki: KeybdInput,
-            _pad: [u8; 8],
-        }
-        #[repr(C)]
-        #[derive(Clone, Copy)]
-        struct Input {
-            r#type: u32,
-            u: InputUnion,
-        }
-        const _: () = assert!(std::mem::size_of::<Input>() == 40);
-        extern "system" {
-            fn GetCurrentProcessId() -> u32;
-        }
-        #[link(name = "user32")]
-        extern "system" {
-            fn EnumWindows(
-                lp_enum_func: unsafe extern "system" fn(isize, isize) -> i32,
-                l_param: isize,
-            ) -> i32;
-            fn IsWindowVisible(h_wnd: isize) -> i32;
-            fn GetWindowTextW(h_wnd: isize, lp_string: *mut u16, n_max_count: i32) -> i32;
-            fn SetForegroundWindow(h_wnd: isize) -> i32;
-            fn GetForegroundWindow() -> isize;
-            fn GetWindowThreadProcessId(h_wnd: isize, lpdw_process_id: *mut u32) -> u32;
-            fn SendInput(c_inputs: u32, p_inputs: *const Input, cb_size: i32) -> u32;
-        }
-        struct FindWin {
-            pid: u32,
-            hwnd: isize,
-        }
-        unsafe extern "system" fn find_my_win(hwnd: isize, lparam: isize) -> i32 {
-            let st = &mut *(lparam as *mut FindWin);
-            let mut wpid: u32 = 0;
-            GetWindowThreadProcessId(hwnd, &mut wpid);
-            if wpid == st.pid && IsWindowVisible(hwnd) != 0 {
-                st.hwnd = hwnd;
-                return 0;
-            }
-            1
-        }
-        fn parse_draws_from_title(hwnd: isize) -> Option<u32> {
-            let mut buf = [0u16; 256];
-            let len = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
-            if len <= 0 {
-                return None;
-            }
-            let title = String::from_utf16_lossy(&buf[..len as usize]);
-            let idx = title.find("draws/frame")?;
-            let before = title[..idx].trim_end();
-            let num_str = before.rsplit(|c: char| !c.is_ascii_digit()).next()?;
-            num_str.parse::<u32>().ok()
-        }
-        const INPUT_KEYBOARD: u32 = 1;
-        const KEYEVENTF_KEYUP: u32 = 0x0002;
-        const VK_RETURN: u16 = 0x0D;
-        const SCAN_ENTER: u16 = 0x1C;
+pub(crate) fn is_script_tick_alive() -> bool {
+    SCRIPT_TICK_ALIVE.load(Ordering::Acquire)
+}
 
-        let my_pid = unsafe { GetCurrentProcessId() };
-        // Wait for VODKA window to reach the IIS ("Press X") screen (8..=30 draws/frame,
-        // typically 12 draws/frame), then send ONE clean Enter press (never spam during
-        // shader compile or loading sliders!).
-        let mut pulses = 0u32;
-        let mut iis_stable_secs = 0u32;
-
-        for _ in 0..90 {
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            if SCRIPT_TICK_ALIVE.load(Ordering::Acquire) || LOCAL_PED_SPAWNED.load(Ordering::Acquire) {
-                crate::append_log_line(&format!(
-                    "[boot-skip] script_tick alive after {pulses} IIS confirm pulse(s); stopping auto-confirm"
-                ));
-                break;
-            }
-            let mut fw = FindWin {
-                pid: my_pid,
-                hwnd: 0,
-            };
-            unsafe {
-                EnumWindows(find_my_win, (&mut fw as *mut FindWin) as isize);
-            }
-            if fw.hwnd == 0 {
-                continue;
-            }
-            let draws = parse_draws_from_title(fw.hwnd).unwrap_or(0);
-            // Only press Enter on the exact IIS Press-X screen (12 draws/frame), NEVER on 8 draws/frame (loading sliders!)
-            if draws == 12 {
-                iis_stable_secs += 1;
-                if iis_stable_secs >= 3 {
-                    unsafe {
-                        let fg = GetForegroundWindow();
-                        let mut fg_pid: u32 = 0;
-                        if fg != 0 {
-                            GetWindowThreadProcessId(fg, &mut fg_pid);
-                        }
-                        if fg_pid != my_pid {
-                            SetForegroundWindow(fw.hwnd);
-                            std::thread::sleep(std::time::Duration::from_millis(120));
-                        }
-                    }
-                    let down = Input {
-                        r#type: INPUT_KEYBOARD,
-                        u: InputUnion {
-                            ki: KeybdInput {
-                                w_vk: VK_RETURN,
-                                w_scan: SCAN_ENTER,
-                                dw_flags: 0,
-                                time: 0,
-                                dw_extra_info: 0,
-                            },
-                            _pad: [0u8; 8],
-                        },
-                    };
-                    let up = Input {
-                        r#type: INPUT_KEYBOARD,
-                        u: InputUnion {
-                            ki: KeybdInput {
-                                w_vk: VK_RETURN,
-                                w_scan: SCAN_ENTER,
-                                dw_flags: KEYEVENTF_KEYUP,
-                                time: 0,
-                                dw_extra_info: 0,
-                            },
-                            _pad: [0u8; 8],
-                        },
-                    };
-                    let sent_down = unsafe { SendInput(1, &down, std::mem::size_of::<Input>() as i32) };
-                    std::thread::sleep(std::time::Duration::from_millis(90));
-                    let sent_up = unsafe { SendInput(1, &up, std::mem::size_of::<Input>() as i32) };
-                    pulses += 1;
-                    iis_stable_secs = 0;
-                    crate::append_log_line(&format!(
-                        "[boot-skip] IIS detected (draws={draws}) -> sent single Enter/A confirm pulse #{pulses} (sent={sent_down}/{sent_up})"
-                    ));
-                    // Wait 5s for loading sliders to start before re-checking
-                    std::thread::sleep(std::time::Duration::from_secs(4));
-                    if pulses >= 3 {
-                        break;
-                    }
-                }
-            } else {
-                iis_stable_secs = 0;
-            }
-        }
-    });
+pub(crate) fn is_local_ped_spawned() -> bool {
+    LOCAL_PED_SPAWNED.load(Ordering::Acquire)
 }
 
 pub struct DirectScarlettDriver {
@@ -2411,9 +2249,9 @@ impl DirectScarlettDriver {
         let image_base = locate_scarlett_image_base(&SCARLETT_PROFILE)?;
         let invoker = DirectRvaNativeInvoker::new(image_base);
 
-        // Auto-confirm IIS ("Press X / A") screen while BOOT_FLOW (0x074FB480) is active
+        // Start in-game boot-stage callback reporter, 60s post-shader watchdog & native IIS bypass
         #[cfg(windows)]
-        spawn_boot_flow_auto_confirm(image_base);
+        crate::boot_watch::spawn_boot_stage_watchdog(image_base);
 
         // Install 19-byte trampoline detour on `script_tick` (RVA 0x03DE2550)
         #[cfg(windows)]

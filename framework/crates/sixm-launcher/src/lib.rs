@@ -55,9 +55,16 @@ mod tests {
         assert_eq!(plan.env.get("LARP_NO_MODS").map(String::as_str), Some("0"));
         assert_eq!(plan.env.get("LARP_MODS_DIR_ONLY").map(String::as_str), Some("1"));
         assert_eq!(plan.env.get("RP_VODKA_AUTOSTART").map(String::as_str), Some("1"));
+        assert_eq!(
+            plan.env.get("SIXM_BOOT_BYPASS_MODE").map(String::as_str),
+            Some("native_param")
+        );
         assert!(plan.env.contains_key("LARP_MODS_DIR"));
+        assert!(plan.env.contains_key("LARP_GAME_DIR"));
         assert_eq!(plan.args[0], "run");
-        assert_eq!(plan.args[2], "--execute");
+        assert!(plan.args.iter().any(|a| a == "--execute"));
+        assert!(plan.args.iter().any(|a| a == "--console"));
+        assert!(plan.args.iter().any(|a| a == "-skipToIIS"));
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

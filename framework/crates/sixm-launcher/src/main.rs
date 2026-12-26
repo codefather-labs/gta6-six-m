@@ -102,6 +102,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             angular_speed_rad_s: 0.8,
             prefix: "SixMBot".into(),
             emit_rp_chat: true,
+            pvp_duel: false,
         })
         .await?;
         info!(bots = swarm.bots.len(), "Test bots orbiting near spawn");
