@@ -1589,10 +1589,10 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
             }
             AdminAction::GiveWeaponWithMods {
                 weapon_hash,
+                ammo,
                 attachment_hashes,
                 equip_now,
                 probe_id,
-                ..
             } => {
                 let ts = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -1603,15 +1603,38 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                     "action": "give_weapon_with_mods",
                     "probe_id": probe_id,
                     "weapon_hash": format!("0x{:08x}", weapon_hash),
+                    "ammo": ammo,
                     "attachment_hashes": attachment_hashes.iter().map(|h| format!("0x{:08x}", h)).collect::<Vec<_>>(),
                 }).to_string());
 
-                // 1. Give weapon collection/item to ped (0x04A87EA0: EntityHandle128, u32 item, i32 flags)
+                // 1. Binary-verified WEAPON::_GIVE_WEAPON_TO_PED_WITH_OPTIONS (0x04A87F20):
+                //    args[0..1] = EntityHandle128 ped
+                //    args[2..7] = 48-byte options struct (copied via 2x vmovups ymm to [rdx+0x00..0x2F]):
+                //      args[2] (+0x00): 0
+                //      args[3] (+0x08): 0
+                //      args[4] (+0x10): lo32 = weapon_hash, hi32 = 0 (group_hash=0 -> direct GetWeaponInfoByHash)
+                //      args[5] (+0x18): 0
+                //      args[6] (+0x20): lo32 = ammo, hi32 = 0
+                //      args[7] (+0x28): 0
+                //    args[8] = u64 (0)
+                //    args[9] = u32 (0)
+                let ammo_u64 = (*ammo).max(60) as u32 as u64;
                 ctx.reset();
                 ctx.push_handle(ped);
-                ctx.push_u32(*weapon_hash);
-                ctx.push_i32(0);
-                let gave = self.invoker.invoke(NativeId::GiveWeaponCollectionToPed, ctx);
+                ctx.push_u64(0);
+                ctx.push_u64(0);
+                ctx.push_u64(*weapon_hash as u64);
+                ctx.push_u64(0);
+                ctx.push_u64(ammo_u64);
+                ctx.push_u64(0);
+                ctx.push_u64(0);
+                ctx.push_u32(0);
+                let gave = self.invoker.invoke(NativeId::GiveWeaponToPedWithOptions, ctx);
+                let gave_ret = ctx.result_u64();
+                crate::append_log_line(&format!(
+                    "[weapon] GiveWeaponToPedWithOptions ped=0x{:016x}:{:016x} hash=0x{:08x} ammo={} ok={} ret=0x{:016x}",
+                    ped.hi, ped.lo, weapon_hash, ammo_u64, gave, gave_ret
+                ));
 
                 // 2. Equip weapon via verified WEAPON::SET_CURRENT_PED_WEAPON (0x04A8ECA0)
                 ctx.reset();
@@ -1644,6 +1667,7 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                         "domain": "weapon",
                         "target_hash": format!("0x{:08x}", weapon_hash),
                         "ok": gave,
+                        "ret": format!("0x{:016x}", gave_ret),
                         "accepted_mods": accepted,
                         "rejected_mods": Vec::<String>::new(),
                     }),
@@ -1988,6 +2012,8 @@ static ORIG_SCRIPT_TICK: AtomicUsize = AtomicUsize::new(0);
 thread_local! {
     static IN_SIXM_TICK: Cell<bool> = const { Cell::new(false) };
     static LAST_PUMP_MS: Cell<u64> = const { Cell::new(0) };
+    static CACHED_HANDLER_THREAD: Cell<usize> = const { Cell::new(0) };
+    static CACHED_HANDLER_PUMPS: Cell<u32> = const { Cell::new(0) };
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -2076,13 +2102,44 @@ unsafe extern "C" fn sixm_script_tick_detour(script_thread: *mut c_void) {
         orig(script_thread);
     }
 
-    // Fast-path FPS guard: throttle BEFORE any VirtualQuery / vtable check so 99.9% of
-    // per-frame scrThread::Run calls cost only a single thread-local counter check (0 syscalls!).
-    let should_pump = LAST_PUMP_MS.with(|c| {
-        let n = c.get().wrapping_add(1);
-        c.set(n);
-        n % 64 == 0
-    });
+    // Fast-path FPS guard + cached handler GtaThread:
+    // Once we locate a GtaThread with a valid CGameScriptHandler, we cache its pointer and
+    // pump on every 2nd tick of THAT exact thread (0 VirtualQuery syscalls -> full 33+ FPS,
+    // and 100% active CGameScriptHandler for CreatePed64 / RequestModel / CreateVehicleAsync!).
+    // Re-validate the cached thread only once every 128 pumps (~4s).
+    let thread_addr = script_thread as usize;
+    let cached = CACHED_HANDLER_THREAD.with(|c| c.get());
+    let (should_pump, is_cached_hit, need_revalidate) = if cached != 0 && thread_addr == cached {
+        LAST_PUMP_MS.with(|c| c.set(0));
+        let p = CACHED_HANDLER_PUMPS.with(|c| {
+            let v = c.get().wrapping_add(1);
+            c.set(v);
+            v
+        });
+        if p % 2 == 0 {
+            (true, true, p % 256 == 0)
+        } else {
+            (false, true, false)
+        }
+    } else {
+        let n = LAST_PUMP_MS.with(|c| {
+            let v = c.get().wrapping_add(1);
+            c.set(v);
+            v
+        });
+        if cached == 0 {
+            // Prime stride (17) discovers a valid handler GtaThread quickly without syscall spam;
+            // still pump on n % 64 == 0 during early boot before any handler thread exists.
+            (n % 17 == 0 || n % 64 == 0, false, false)
+        } else if n % 1024 == 0 {
+            // Watchdog: if the cached GtaThread exited and stopped being called, clear it so we re-discover.
+            CACHED_HANDLER_THREAD.with(|c| c.set(0));
+            (false, false, false)
+        } else {
+            // Already have a cached handler thread; skip all other script threads at zero cost.
+            (false, false, false)
+        }
+    };
     if !should_pump {
         return;
     }
@@ -2101,7 +2158,20 @@ unsafe extern "C" fn sixm_script_tick_detour(script_thread: *mut c_void) {
 
     #[cfg(all(windows, target_arch = "x86_64"))]
     let (has_handler, tls_slot, prev_thread) = {
-        let h = script_thread_has_handler(script_thread);
+        let h = if is_cached_hit && !need_revalidate {
+            true
+        } else {
+            let valid = script_thread_has_handler(script_thread);
+            if valid && !is_cached_hit {
+                CACHED_HANDLER_THREAD.with(|c| c.set(thread_addr));
+                crate::append_log_line(&format!(
+                    "[direct-scarlett] cached handler GtaThread=0x{thread_addr:x}"
+                ));
+            } else if !valid && is_cached_hit {
+                CACHED_HANDLER_THREAD.with(|c| c.set(0));
+            }
+            valid
+        };
         if h {
             if let Some(slot) = tls_active_script_thread_slot() {
                 let prev = *slot;

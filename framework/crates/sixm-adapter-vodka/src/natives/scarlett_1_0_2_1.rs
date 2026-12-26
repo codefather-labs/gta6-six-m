@@ -73,6 +73,7 @@ pub enum NativeId {
     SetVehicleOnGroundProperly,
     // Weapon Collections & Attachments (journal#64)
     GiveWeaponCollectionToPed,
+    GiveWeaponToPedWithOptions,
     CanWeaponGuidAcceptComponent,
     AddWeaponObjectComponents,
     // Apparel / Outfit Collections (journal#64)
@@ -192,6 +193,7 @@ pub const SCARLETT_1_0_2_1_NATIVES: &[NativeEntry] = &[
     NativeEntry { id: NativeId::SetVehicleOnGroundProperly, name: "VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY", hash: 0xFE1F80AD8D9CCCDA, rva: 0x04A9_4020 },
     // Weapon Collections & Attachments (journal#64)
     NativeEntry { id: NativeId::GiveWeaponCollectionToPed, name: "WEAPON::_GIVE_WEAPON_COLLECTION_TO_PED", hash: 0x338DA2FB7665FB50, rva: 0x04A8_7EA0 },
+    NativeEntry { id: NativeId::GiveWeaponToPedWithOptions, name: "WEAPON::_GIVE_WEAPON_TO_PED_WITH_OPTIONS", hash: 0xF6B90B9A3B4F8493, rva: 0x04A8_7F20 },
     NativeEntry { id: NativeId::CanWeaponGuidAcceptComponent, name: "WEAPON::_CAN_WEAPON_GUID_ACCEPT_COMPONENT", hash: 0xD7FA81D97726E299, rva: 0x04A7_F750 },
     NativeEntry { id: NativeId::AddWeaponObjectComponents, name: "WEAPON::_ADD_WEAPON_OBJECT_COMPONENTS", hash: 0x7EB4D8252084C7E1, rva: 0x04A7_E7C0 },
     // Apparel / Outfit Collections (journal#64)
