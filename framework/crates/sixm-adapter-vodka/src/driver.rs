@@ -1973,23 +1973,62 @@ unsafe fn tls_active_script_thread_slot() -> Option<*mut *mut c_void> {
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
+unsafe fn is_readable_user_ptr(ptr: *const u8) -> bool {
+    let addr = ptr as usize;
+    if addr < 0x10000 || addr > 0x0000_7FFF_FFFF_0000 {
+        return false;
+    }
+    #[repr(C)]
+    struct MemoryBasicInformation {
+        base_address: *mut c_void,
+        allocation_base: *mut c_void,
+        allocation_protect: u32,
+        partition_id: u16,
+        _pad: u16,
+        region_size: usize,
+        state: u32,
+        protect: u32,
+        type_: u32,
+    }
+    extern "system" {
+        fn VirtualQuery(
+            lp_address: *const c_void,
+            lp_buffer: *mut MemoryBasicInformation,
+            dw_length: usize,
+        ) -> usize;
+    }
+    let mut mbi: MemoryBasicInformation = std::mem::zeroed();
+    let ok = VirtualQuery(
+        ptr as *const c_void,
+        &mut mbi,
+        std::mem::size_of::<MemoryBasicInformation>(),
+    );
+    const MEM_COMMIT: u32 = 0x1000;
+    const PAGE_GUARD: u32 = 0x100;
+    const PAGE_NOACCESS: u32 = 0x01;
+    ok != 0
+        && mbi.state == MEM_COMMIT
+        && (mbi.protect & (PAGE_GUARD | PAGE_NOACCESS)) == 0
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
 unsafe fn script_thread_has_handler(script_thread: *mut c_void) -> bool {
-    if script_thread.is_null() {
+    if !is_readable_user_ptr(script_thread as *const u8) {
         return false;
     }
     let vtable = *(script_thread as *const *const usize);
-    if vtable.is_null() {
+    if !is_readable_user_ptr(vtable as *const u8) {
         return false;
     }
     // Binary-verified RAGE 9 1.0.2.1 (0x04BEC3B0): `call [vtable + 0x20]` -> `GetScriptHandler()`
     let get_handler_addr = *vtable.add(4);
-    if get_handler_addr == 0 {
+    if !is_readable_user_ptr(get_handler_addr as *const u8) {
         return false;
     }
     let get_handler: unsafe extern "C" fn(*mut c_void) -> *mut c_void =
         std::mem::transmute(get_handler_addr);
     let handler = get_handler(script_thread) as *const u8;
-    if handler.is_null() {
+    if !is_readable_user_ptr(handler) || !is_readable_user_ptr(handler.add(0x148)) {
         return false;
     }
     // Binary-verified (0x04BEC3D0): valid CGameScriptHandler has resource count at +0x144
