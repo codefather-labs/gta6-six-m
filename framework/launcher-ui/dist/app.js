@@ -168,15 +168,35 @@ document.addEventListener('click', async e => {
   }
 });
 
+let ssoMode = 'register';
+function updateSsoModalMode() {
+  const title = document.getElementById('sso-modal-title');
+  const submit = document.getElementById('btn-modal-register-nick');
+  if (title) title.textContent = ssoMode === 'login' ? 'SIXM GLOBAL SSO SIGN IN' : 'CREATE SIXM SSO ACCOUNT';
+  if (submit) submit.textContent = ssoMode === 'login' ? 'Sign In Across All Servers' : 'Create SixM Account & Sign In';
+}
+document.getElementById('btn-sso-tab-login')?.addEventListener('click', () => {
+  ssoMode = 'login';
+  updateSsoModalMode();
+});
+document.getElementById('btn-sso-tab-register')?.addEventListener('click', () => {
+  ssoMode = 'register';
+  updateSsoModalMode();
+});
+
 document.getElementById('btn-modal-register-nick')?.addEventListener('click', async () => {
   const input = document.getElementById('modal-nickname-input');
+  const pwInput = document.getElementById('modal-password-input');
   const errEl = document.getElementById('modal-nickname-err');
   const nick = input?.value?.trim() || '';
-  const res = await invokeAction('profile.register_nickname', { nickname: nick });
+  const password = pwInput?.value || '';
+  const action = ssoMode === 'login' ? 'auth.login' : 'auth.register';
+  const res = await invokeAction(action, { nickname: nick, password });
   if (!res.ok && errEl) {
-    errEl.textContent = res.message || 'Invalid nickname';
+    errEl.textContent = res.message || 'Authentication failed';
   } else if (errEl) {
     errEl.textContent = '';
+    if (pwInput) pwInput.value = '';
   }
 });
 

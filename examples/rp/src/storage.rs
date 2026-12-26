@@ -80,6 +80,15 @@ pub struct PersistedPhoneSmsRow {
 /// Driven persistence port (Hexagonal Architecture).
 pub trait StoragePort: Send + Sync {
     fn get_or_create_account(&self, username: &str, now_ms: i64) -> Result<Account, DomainError>;
+    fn get_or_create_account_with_id(
+        &self,
+        id: Uuid,
+        username: &str,
+        now_ms: i64,
+    ) -> Result<Account, DomainError> {
+        let _ = id;
+        self.get_or_create_account(username, now_ms)
+    }
     fn list_characters(&self, account_id: Uuid) -> Result<Vec<Character>, DomainError>;
     fn get_character(&self, character_id: Uuid) -> Result<Character, DomainError>;
     fn create_character(&self, character: &Character) -> Result<(), DomainError>;
@@ -453,6 +462,48 @@ impl StoragePort for SqliteStorage {
 
         let acc = Account {
             id: Uuid::new_v4(),
+            username: username.to_string(),
+            created_at_ms: now_ms,
+            is_admin: false,
+        };
+        conn.execute(
+            "INSERT INTO accounts (id, username, created_at_ms, is_admin) VALUES (?1, ?2, ?3, 0)",
+            params![acc.id.to_string(), &acc.username, acc.created_at_ms],
+        )
+        .map_err(|e| DomainError::Storage(e.to_string()))?;
+        Ok(acc)
+    }
+
+    fn get_or_create_account_with_id(
+        &self,
+        id: Uuid,
+        username: &str,
+        now_ms: i64,
+    ) -> Result<Account, DomainError> {
+        let conn = self.conn.lock().map_err(|e| DomainError::Storage(e.to_string()))?;
+        if let Some(acc) = conn
+            .query_row(
+                "SELECT id, username, created_at_ms, is_admin FROM accounts WHERE id = ?1 OR LOWER(username) = LOWER(?2)",
+                params![id.to_string(), username],
+                |r| {
+                    let id_str: String = r.get(0)?;
+                    let is_admin_int: i64 = r.get(3).unwrap_or(0);
+                    Ok(Account {
+                        id: Uuid::parse_str(&id_str).unwrap_or(id),
+                        username: r.get(1)?,
+                        created_at_ms: r.get(2)?,
+                        is_admin: is_admin_int != 0,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| DomainError::Storage(e.to_string()))?
+        {
+            return Ok(acc);
+        }
+
+        let acc = Account {
+            id,
             username: username.to_string(),
             created_at_ms: now_ms,
             is_admin: false,

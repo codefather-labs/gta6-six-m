@@ -7,7 +7,11 @@ use axum::{
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use sixm_protocol::constant_time_eq;
+use sixm_protocol::{
+    constant_time_eq, generate_ed25519_keypair_pkcs8, hash_password_pbkdf2,
+    public_key_b64_from_pkcs8, sign_sso_token, verify_password_pbkdf2, verify_sso_token,
+    SsoClaims, SsoPublicKeyDto, SSO_DEFAULT_TTL_MS, SSO_ISSUER,
+};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -145,9 +149,45 @@ pub struct CheckNicknameResponse {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SsoUserRecord {
+    pub global_user_id: Uuid,
+    pub nickname: String,
+    pub normalized: String,
+    pub salt_hex: String,
+    pub password_hash_hex: String,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SsoAuthRequest {
+    pub nickname: String,
+    pub password: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SsoRefreshRequest {
+    pub sso_token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SsoAuthResponse {
+    pub ok: bool,
+    pub global_user_id: Option<Uuid>,
+    pub nickname: String,
+    pub sso_token: Option<String>,
+    pub expires_at_ms: Option<i64>,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct PersistedDirectoryFile {
+    #[serde(default)]
     players: Vec<RegisteredPlayerRecord>,
+    #[serde(default)]
+    ed25519_pkcs8_b64: Option<String>,
+    #[serde(default)]
+    sso_users: Vec<SsoUserRecord>,
 }
 
 /// Validates a player nickname: 3..=24 ASCII characters (`A-Z`, `a-z`, `0-9`, `_`, `-`, `.`),
@@ -182,27 +222,46 @@ pub struct DirectoryState {
     pub config: DirectoryConfig,
     pub servers: RwLock<HashMap<String, RegisteredServerEntry>>,
     pub players_by_norm: RwLock<HashMap<String, RegisteredPlayerRecord>>,
+    pub sso_users_by_norm: RwLock<HashMap<String, SsoUserRecord>>,
+    pub ed25519_pkcs8_b64: String,
+    pub sso_public_key_b64: String,
     pub debug_approved: RwLock<bool>,
 }
 
 impl DirectoryState {
     pub fn new(config: DirectoryConfig) -> Arc<Self> {
         let mut players_by_norm = HashMap::new();
+        let mut sso_users_by_norm = HashMap::new();
+        let mut loaded_pkcs8: Option<String> = None;
         if let Some(path) = config.state_file.as_deref() {
             if let Ok(raw) = std::fs::read_to_string(path) {
                 if let Ok(file) = serde_json::from_str::<PersistedDirectoryFile>(&raw) {
                     for rec in file.players {
                         players_by_norm.insert(rec.normalized.clone(), rec);
                     }
+                    for u in file.sso_users {
+                        sso_users_by_norm.insert(u.normalized.clone(), u);
+                    }
+                    loaded_pkcs8 = file.ed25519_pkcs8_b64;
                 }
             }
         }
-        Arc::new(Self {
+        let ed25519_pkcs8_b64 = loaded_pkcs8
+            .filter(|k| public_key_b64_from_pkcs8(k).is_ok())
+            .unwrap_or_else(generate_ed25519_keypair_pkcs8);
+        let sso_public_key_b64 = public_key_b64_from_pkcs8(&ed25519_pkcs8_b64)
+            .expect("valid Ed25519 public key from generated PKCS#8");
+        let state = Arc::new(Self {
             config,
             servers: RwLock::new(HashMap::new()),
             players_by_norm: RwLock::new(players_by_norm),
+            sso_users_by_norm: RwLock::new(sso_users_by_norm),
+            ed25519_pkcs8_b64,
+            sso_public_key_b64,
             debug_approved: RwLock::new(false),
-        })
+        });
+        state.persist_players();
+        state
     }
 
     fn persist_players(&self) {
@@ -216,9 +275,115 @@ impl DirectoryState {
             .values()
             .cloned()
             .collect();
-        if let Err(e) = write_persisted_file(path, &PersistedDirectoryFile { players }) {
+        let sso_users: Vec<SsoUserRecord> = self
+            .sso_users_by_norm
+            .read()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect();
+        if let Err(e) = write_persisted_file(
+            path,
+            &PersistedDirectoryFile {
+                players,
+                ed25519_pkcs8_b64: Some(self.ed25519_pkcs8_b64.clone()),
+                sso_users,
+            },
+        ) {
             warn!(error = %e, path = %path.display(), "failed to persist sixm-directory state");
         }
+    }
+
+    pub fn sso_public_key_dto(&self) -> SsoPublicKeyDto {
+        SsoPublicKeyDto {
+            kid: "sixm-sso-ed25519-v1".into(),
+            alg: "Ed25519".into(),
+            public_key_b64: self.sso_public_key_b64.clone(),
+        }
+    }
+
+    fn issue_sso_token(&self, user: &SsoUserRecord) -> Result<(String, i64), String> {
+        let now_ms = Utc::now().timestamp_millis();
+        let exp_ms = now_ms + SSO_DEFAULT_TTL_MS;
+        let claims = SsoClaims {
+            v: 1,
+            iss: SSO_ISSUER.into(),
+            sub: user.global_user_id,
+            nickname: user.nickname.clone(),
+            iat_ms: now_ms,
+            exp_ms,
+            jti: Uuid::new_v4(),
+        };
+        let tok = sign_sso_token(&self.ed25519_pkcs8_b64, &claims).map_err(|e| e.to_string())?;
+        Ok((tok, exp_ms))
+    }
+
+    pub fn sso_register(
+        &self,
+        raw_nickname: &str,
+        password: &str,
+    ) -> Result<(SsoUserRecord, String, i64), (StatusCode, String)> {
+        let clean = validate_nickname(raw_nickname).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+        if password.len() < 6 {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Password must be at least 6 characters".into(),
+            ));
+        }
+        let norm = clean.to_ascii_lowercase();
+        let (salt_hex, password_hash_hex) = hash_password_pbkdf2(password);
+        let rec = {
+            let mut users = self.sso_users_by_norm.write().unwrap();
+            if users.contains_key(&norm) {
+                return Err((
+                    StatusCode::CONFLICT,
+                    format!("Nickname '{clean}' is already registered"),
+                ));
+            }
+            let rec = SsoUserRecord {
+                global_user_id: Uuid::new_v4(),
+                nickname: clean,
+                normalized: norm.clone(),
+                salt_hex,
+                password_hash_hex,
+                created_at_ms: Utc::now().timestamp_millis(),
+            };
+            users.insert(norm, rec.clone());
+            rec
+        };
+        self.persist_players();
+        let (tok, exp) = self
+            .issue_sso_token(&rec)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        Ok((rec, tok, exp))
+    }
+
+    pub fn sso_login(
+        &self,
+        raw_nickname: &str,
+        password: &str,
+    ) -> Result<(SsoUserRecord, String, i64), (StatusCode, String)> {
+        let norm = raw_nickname.trim().to_ascii_lowercase();
+        let rec = {
+            let users = self.sso_users_by_norm.read().unwrap();
+            users.get(&norm).cloned()
+        };
+        let Some(user) = rec else {
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                "Invalid nickname or password".into(),
+            ));
+        };
+        if !verify_password_pbkdf2(password, &user.salt_hex, &user.password_hash_hex) {
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                "Invalid nickname or password".into(),
+            ));
+        }
+        let (tok, exp) = self
+            .issue_sso_token(&user)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        Ok((user, tok, exp))
     }
 
     /// Removes servers whose last heartbeat is older than `server_ttl_secs`.
@@ -451,14 +616,173 @@ async fn debug_approve_handler(
     (StatusCode::OK, Json(serde_json::json!({ "approved": true })))
 }
 
-/// Builds the CON-7 client-facing Master Server Directory router (zero `/api/admin/*` routes).
+async fn sso_public_key_handler(State(state): State<Arc<DirectoryState>>) -> impl IntoResponse {
+    Json(state.sso_public_key_dto())
+}
+
+async fn sso_register_handler(
+    State(state): State<Arc<DirectoryState>>,
+    Json(req): Json<SsoAuthRequest>,
+) -> impl IntoResponse {
+    match state.sso_register(&req.nickname, &req.password) {
+        Ok((user, tok, exp)) => (
+            StatusCode::OK,
+            Json(SsoAuthResponse {
+                ok: true,
+                global_user_id: Some(user.global_user_id),
+                nickname: user.nickname,
+                sso_token: Some(tok),
+                expires_at_ms: Some(exp),
+                error: None,
+            }),
+        ),
+        Err((status, msg)) => (
+            status,
+            Json(SsoAuthResponse {
+                ok: false,
+                global_user_id: None,
+                nickname: req.nickname,
+                sso_token: None,
+                expires_at_ms: None,
+                error: Some(msg),
+            }),
+        ),
+    }
+}
+
+async fn sso_login_handler(
+    State(state): State<Arc<DirectoryState>>,
+    Json(req): Json<SsoAuthRequest>,
+) -> impl IntoResponse {
+    match state.sso_login(&req.nickname, &req.password) {
+        Ok((user, tok, exp)) => (
+            StatusCode::OK,
+            Json(SsoAuthResponse {
+                ok: true,
+                global_user_id: Some(user.global_user_id),
+                nickname: user.nickname,
+                sso_token: Some(tok),
+                expires_at_ms: Some(exp),
+                error: None,
+            }),
+        ),
+        Err((status, msg)) => (
+            status,
+            Json(SsoAuthResponse {
+                ok: false,
+                global_user_id: None,
+                nickname: req.nickname,
+                sso_token: None,
+                expires_at_ms: None,
+                error: Some(msg),
+            }),
+        ),
+    }
+}
+
+async fn sso_refresh_handler(
+    State(state): State<Arc<DirectoryState>>,
+    Json(req): Json<SsoRefreshRequest>,
+) -> impl IntoResponse {
+    let now_ms = Utc::now().timestamp_millis();
+    let claims = match verify_sso_token(&state.sso_public_key_b64, &req.sso_token, None, now_ms) {
+        Ok(c) => c,
+        Err(e) => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(SsoAuthResponse {
+                    ok: false,
+                    global_user_id: None,
+                    nickname: String::new(),
+                    sso_token: None,
+                    expires_at_ms: None,
+                    error: Some(e.to_string()),
+                }),
+            );
+        }
+    };
+    let norm = claims.nickname.to_ascii_lowercase();
+    let user = state.sso_users_by_norm.read().unwrap().get(&norm).cloned();
+    let Some(user) = user else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(SsoAuthResponse {
+                ok: false,
+                global_user_id: None,
+                nickname: claims.nickname,
+                sso_token: None,
+                expires_at_ms: None,
+                error: Some("SSO account not found".into()),
+            }),
+        );
+    };
+    match state.issue_sso_token(&user) {
+        Ok((tok, exp)) => (
+            StatusCode::OK,
+            Json(SsoAuthResponse {
+                ok: true,
+                global_user_id: Some(user.global_user_id),
+                nickname: user.nickname,
+                sso_token: Some(tok),
+                expires_at_ms: Some(exp),
+                error: None,
+            }),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(SsoAuthResponse {
+                ok: false,
+                global_user_id: None,
+                nickname: user.nickname,
+                sso_token: None,
+                expires_at_ms: None,
+                error: Some(e),
+            }),
+        ),
+    }
+}
+
+async fn sso_me_handler(
+    State(state): State<Arc<DirectoryState>>,
+    headers: axum::http::HeaderMap,
+) -> impl IntoResponse {
+    let token = headers
+        .get(AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .unwrap_or("");
+    let now_ms = Utc::now().timestamp_millis();
+    match verify_sso_token(&state.sso_public_key_b64, token, None, now_ms) {
+        Ok(claims) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": true,
+                "global_user_id": claims.sub,
+                "nickname": claims.nickname,
+                "issued_at_ms": claims.iat_ms,
+                "expires_at_ms": claims.exp_ms,
+            })),
+        ),
+        Err(e) => (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        ),
+    }
+}
+
+/// Builds the CON-7 client-facing Master Server Directory & Global SSO IdP router (zero `/api/admin/*` or ban routes).
 pub fn build_directory_router(state: Arc<DirectoryState>) -> Router {
     let mut router = Router::new()
         .route("/health", get(health_handler))
         .route("/api/servers", get(list_servers_handler))
         .route("/api/servers/heartbeat", post(heartbeat_handler))
         .route("/api/players/register-nickname", post(register_nickname_handler))
-        .route("/api/players/check", get(check_nickname_handler));
+        .route("/api/players/check", get(check_nickname_handler))
+        .route("/api/sso/public-key", get(sso_public_key_handler))
+        .route("/api/sso/register", post(sso_register_handler))
+        .route("/api/sso/login", post(sso_login_handler))
+        .route("/api/sso/refresh", post(sso_refresh_handler))
+        .route("/api/sso/me", get(sso_me_handler));
 
     if state.config.debug_mode {
         router = router
@@ -684,6 +1008,141 @@ mod tests {
         }
 
         server.shutdown();
+        dir.shutdown();
+        let _ = std::fs::remove_file(tmp);
+    }
+
+    #[tokio::test]
+    async fn sso_idp_register_login_refresh_me_and_public_key_e2e() {
+        let tmp = std::env::temp_dir().join(format!("sixm_dir_sso_{}.json", Uuid::new_v4()));
+        let dir = spawn_directory(DirectoryConfig {
+            bind_addr: "127.0.0.1:0".into(),
+            state_file: Some(tmp.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let base = format!("http://{}", dir.addr);
+        let http = reqwest::Client::new();
+
+        // 1. Fetch public Ed25519 key
+        let pk: SsoPublicKeyDto = http
+            .get(format!("{base}/api/sso/public-key"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(pk.alg, "Ed25519");
+        assert!(!pk.public_key_b64.is_empty());
+
+        // 2. Register with nickname + password
+        let reg: SsoAuthResponse = http
+            .post(format!("{base}/api/sso/register"))
+            .json(&SsoAuthRequest {
+                nickname: "ViceJason".into(),
+                password: "StrongPassword99!".into(),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(reg.ok);
+        let uid = reg.global_user_id.unwrap();
+        let tok = reg.sso_token.unwrap();
+
+        // 3. Duplicate nickname rejected (409)
+        let dup = http
+            .post(format!("{base}/api/sso/register"))
+            .json(&SsoAuthRequest {
+                nickname: "vicejason".into(),
+                password: "AnotherPassword123".into(),
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(dup.status(), StatusCode::CONFLICT);
+
+        // 4. Wrong password rejected (401)
+        let bad_pw = http
+            .post(format!("{base}/api/sso/login"))
+            .json(&SsoAuthRequest {
+                nickname: "ViceJason".into(),
+                password: "WrongPassword".into(),
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_pw.status(), StatusCode::UNAUTHORIZED);
+
+        // 5. Valid login + /api/sso/me + /api/sso/refresh + offline Ed25519 verify
+        let login: SsoAuthResponse = http
+            .post(format!("{base}/api/sso/login"))
+            .json(&SsoAuthRequest {
+                nickname: "vicejason".into(),
+                password: "StrongPassword99!".into(),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(login.ok);
+        assert_eq!(login.global_user_id, Some(uid));
+        let login_tok = login.sso_token.unwrap();
+        let claims = verify_sso_token(
+            &pk.public_key_b64,
+            &login_tok,
+            Some("ViceJason"),
+            Utc::now().timestamp_millis(),
+        )
+        .unwrap();
+        assert_eq!(claims.sub, uid);
+
+        let me: serde_json::Value = http
+            .get(format!("{base}/api/sso/me"))
+            .bearer_auth(&login_tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(me["ok"], true);
+        assert_eq!(me["nickname"], "ViceJason");
+
+        let refreshed: SsoAuthResponse = http
+            .post(format!("{base}/api/sso/refresh"))
+            .json(&SsoRefreshRequest { sso_token: tok })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(refreshed.ok);
+        assert_eq!(refreshed.global_user_id, Some(uid));
+
+        // Emit Debug Pipeline callback if enabled
+        if std::env::var("MULTITOOL_DEBUG_MODE").as_deref() == Ok("1") {
+            if let Ok(cb_url) = std::env::var("MULTITOOL_CALLBACK_URL") {
+                let _ = http
+                    .post(&cb_url)
+                    .json(&serde_json::json!({
+                        "uuid": Uuid::new_v4().to_string(),
+                        "type": "notification",
+                        "label": "sixm-sso-idp",
+                        "text": "Todo 1 (#180) verified: Ed25519 SSO IdP in sixm-directory (/api/sso/register, login, refresh, me, public-key) + PBKDF2-HMAC-SHA256 passed."
+                    }))
+                    .send()
+                    .await;
+            }
+        }
+
         dir.shutdown();
         let _ = std::fs::remove_file(tmp);
     }

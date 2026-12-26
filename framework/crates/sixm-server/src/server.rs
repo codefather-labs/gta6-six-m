@@ -116,6 +116,7 @@ pub struct RpServerState<S: StoragePort = SqliteStorage> {
     pub voice_limiter: VoiceRateLimiter,
     pub world_env: RwLock<sixm_protocol::WorldEnvironmentState>,
     world_clock_frac_secs: Mutex<f64>,
+    pub sso_public_key: RwLock<Option<String>>,
     pub tick_counter: AtomicU64,
     pub debug_gate: Arc<DebugGate>,
     tick_cb_sent: AtomicBool,
@@ -225,6 +226,7 @@ impl<S: StoragePort + 'static> RpServerState<S> {
         initial_env.weather = config.default_weather.clone();
         initial_env.time_scale = config.time_scale;
         let (resource_event_tx, _) = tokio::sync::broadcast::channel(256);
+        let initial_sso_pk = config.sso_public_key_b64.clone();
         Arc::new(Self {
             config,
             domain,
@@ -242,6 +244,7 @@ impl<S: StoragePort + 'static> RpServerState<S> {
             voice_limiter: VoiceRateLimiter::new(),
             world_env: RwLock::new(initial_env),
             world_clock_frac_secs: Mutex::new(0.0),
+            sso_public_key: RwLock::new(initial_sso_pk),
             tick_counter: AtomicU64::new(0),
             debug_gate,
             tick_cb_sent: AtomicBool::new(false),
@@ -632,7 +635,56 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                     return;
                 }
                 let now_ms = Utc::now().timestamp_millis();
-                if let Some(ban) = self.bans.find_active_ban(None, Some(&username), now_ms) {
+                // 1. Check if token is a SixM Global SSO Ed25519 token (`sixm_sso.v1.*`)
+                let sso_claims = if token.starts_with(sixm_protocol::SSO_TOKEN_PREFIX) {
+                    let pub_key = self.sso_public_key.read().unwrap().clone();
+                    let Some(pk_b64) = pub_key else {
+                        let _ = tx.send(ServerMessage::AuthResult {
+                            ok: false,
+                            account_id: None,
+                            characters: vec![],
+                            error: Some("SixM SSO public key not configured on this server".into()),
+                            is_admin: false,
+                        });
+                        return;
+                    };
+                    match sixm_protocol::verify_sso_token(&pk_b64, &token, Some(&username), now_ms) {
+                        Ok(claims) => Some(claims),
+                        Err(err) => {
+                            let _ = tx.send(ServerMessage::AuthResult {
+                                ok: false,
+                                account_id: None,
+                                characters: vec![],
+                                error: Some(format!("invalid or expired SixM SSO token: {err}")),
+                                is_admin: false,
+                            });
+                            return;
+                        }
+                    }
+                } else {
+                    if self.config.require_player_auth
+                        && !verify_session_token(&self.config.auth_signing_secret, &token, &username)
+                    {
+                        let _ = tx.send(ServerMessage::AuthResult {
+                            ok: false,
+                            account_id: None,
+                            characters: vec![],
+                            error: Some("invalid or expired session token (login via SixM SSO or /api/auth/login)".into()),
+                            is_admin: false,
+                        });
+                        return;
+                    }
+                    None
+                };
+
+                let effective_username = sso_claims
+                    .as_ref()
+                    .map(|c| c.nickname.clone())
+                    .unwrap_or_else(|| username.clone());
+                let sso_uid = sso_claims.as_ref().map(|c| c.sub);
+
+                // 2. Enforce STRICTLY SERVER-SCOPED bans (local SQLite/BanRegistry only!)
+                if let Some(ban) = self.bans.find_active_ban(sso_uid, Some(&effective_username), now_ms) {
                     let _ = tx.send(ServerMessage::AuthResult {
                         ok: false,
                         account_id: None,
@@ -649,19 +701,13 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                     }
                     return;
                 }
-                if self.config.require_player_auth
-                    && !verify_session_token(&self.config.auth_signing_secret, &token, &username)
-                {
-                    let _ = tx.send(ServerMessage::AuthResult {
-                        ok: false,
-                        account_id: None,
-                        characters: vec![],
-                        error: Some("invalid or expired session token (login via /api/auth/login)".into()),
-                        is_admin: false,
-                    });
-                    return;
-                }
-                match self.domain.authenticate_or_register(&username) {
+                let account_res = if let Some(uid) = sso_uid {
+                    self.domain
+                        .authenticate_or_register_with_id(uid, &effective_username)
+                } else {
+                    self.domain.authenticate_or_register(&effective_username)
+                };
+                match account_res {
                     Ok(mut acc) => {
                         if let Some(ban) =
                             self.bans.find_active_ban(Some(acc.id), Some(&username), now_ms)
@@ -5429,6 +5475,7 @@ pub async fn spawn_server<S: StoragePort + 'static>(
             .clone()
             .unwrap_or_else(|| format!("http://{addr}"));
         let endpoint = format!("{}/api/servers/heartbeat", dir_base.trim_end_matches('/'));
+        let pk_endpoint = format!("{}/api/sso/public-key", dir_base.trim_end_matches('/'));
         tokio::spawn(async move {
             let client = reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(3))
@@ -5437,6 +5484,13 @@ pub async fn spawn_server<S: StoragePort + 'static>(
             let mut ticker = tokio::time::interval(std::time::Duration::from_secs(10));
             loop {
                 ticker.tick().await;
+                if hb_state.sso_public_key.read().unwrap().is_none() {
+                    if let Ok(resp) = client.get(&pk_endpoint).send().await {
+                        if let Ok(dto) = resp.json::<sixm_protocol::SsoPublicKeyDto>().await {
+                            *hb_state.sso_public_key.write().unwrap() = Some(dto.public_key_b64);
+                        }
+                    }
+                }
                 let players = hb_state.sessions.read().unwrap().len() as u32;
                 let payload = serde_json::json!({
                     "id": hb_state.config.server_id,

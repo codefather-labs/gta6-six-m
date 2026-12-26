@@ -55,7 +55,7 @@ async fn launcher_api_executes_all_buttons_and_enforces_con7_proxy_block() {
         .json()
         .await
         .unwrap();
-    assert_eq!(actions.len(), 18);
+    assert_eq!(actions.len(), 21);
 
     // 2. Verify initial state
     let st: LauncherUiState = http

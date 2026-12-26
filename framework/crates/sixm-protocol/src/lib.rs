@@ -1,4 +1,5 @@
 pub mod security;
+pub mod sso;
 
 pub use security::{
     canonical_admin_action_payload, canonical_respawn_payload, canonical_teleport_payload,
@@ -6,6 +7,11 @@ pub use security::{
     sha256, CommandAuthProof, CommandVerifyError, SessionKeyRing, CLOCK_SKEW_TOLERANCE_MS,
     CMD_KIND_ADMIN_ACTION, CMD_KIND_RESPAWN, CMD_KIND_TELEPORT, DEFAULT_COMMAND_TTL_MS,
     KEY_ROTATION_GRACE_MS,
+};
+pub use sso::{
+    generate_ed25519_keypair_pkcs8, hash_password_pbkdf2, public_key_b64_from_pkcs8,
+    sign_sso_token, verify_password_pbkdf2, verify_sso_token, SsoClaims, SsoPublicKeyDto,
+    SsoVerifyError, SSO_DEFAULT_TTL_MS, SSO_ISSUER, SSO_TOKEN_PREFIX,
 };
 
 use serde::{Deserialize, Serialize};

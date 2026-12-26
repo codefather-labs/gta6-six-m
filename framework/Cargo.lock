@@ -2761,6 +2761,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "sixm-directory"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "reqwest",
+ "rp-domain",
+ "serde",
+ "serde_json",
+ "sixm-protocol",
+ "sixm-server",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "sixm-installer"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sixm-launcher",
+ "tao",
+ "tokio",
+ "uuid",
+ "wry",
+]
+
+[[package]]
 name = "sixm-launcher"
 version = "0.1.0"
 dependencies = [
@@ -2772,6 +2804,7 @@ dependencies = [
  "serde_json",
  "sixm-adapter-mock",
  "sixm-client-core",
+ "sixm-directory",
  "sixm-protocol",
  "sixm-server",
  "tokio",
@@ -2784,7 +2817,9 @@ dependencies = [
 name = "sixm-protocol"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "reqwest",
+ "ring",
  "rmp-serde",
  "serde",
  "serde_json",

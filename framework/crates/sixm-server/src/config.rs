@@ -62,6 +62,8 @@ pub struct ServerConfig {
     pub require_admin_auth: bool,
     /// Server-authoritative list of usernames automatically granted `is_admin = true` on login (`SIXM_ADMIN_USERS` CSV or `admin_usernames` in `server.toml`).
     pub admin_usernames: Vec<String>,
+    /// Optional base64 Ed25519 public key of the SixM Global SSO IdP (`SIXM_SSO_PUBLIC_KEY` or auto-fetched from `{directory_url}/api/sso/public-key`).
+    pub sso_public_key_b64: Option<String>,
 }
 
 impl Default for ServerConfig {
@@ -98,6 +100,7 @@ impl Default for ServerConfig {
             admin_token: None,
             require_admin_auth: false,
             admin_usernames: Vec::new(),
+            sso_public_key_b64: None,
         }
     }
 }
@@ -203,6 +206,11 @@ impl ServerConfig {
                         .map(|s| s.trim().to_string())
                         .filter(|s| !s.is_empty())
                         .collect();
+                }
+                "sso_public_key_b64" => {
+                    if !val.trim().is_empty() {
+                        self.sso_public_key_b64 = Some(val);
+                    }
                 }
                 _ => {}
             }
@@ -328,6 +336,11 @@ impl ServerConfig {
                 if !cfg.admin_usernames.iter().any(|x| x.eq_ignore_ascii_case(u)) {
                     cfg.admin_usernames.push(u.to_string());
                 }
+            }
+        }
+        if let Ok(v) = std::env::var("SIXM_SSO_PUBLIC_KEY") {
+            if !v.trim().is_empty() {
+                cfg.sso_public_key_b64 = Some(v);
             }
         }
         cfg.step_debug =

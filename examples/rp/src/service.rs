@@ -64,6 +64,28 @@ impl<S: StoragePort> RpDomainService<S> {
         Ok(acc)
     }
 
+    pub fn authenticate_or_register_with_id(
+        &self,
+        id: Uuid,
+        username: &str,
+    ) -> Result<Account, DomainError> {
+        let trimmed = username.trim();
+        if trimmed.len() < 2 || trimmed.len() > 32 {
+            return Err(DomainError::Validation(
+                "username must be between 2 and 32 characters".into(),
+            ));
+        }
+        let acc = self
+            .storage
+            .get_or_create_account_with_id(id, trimmed, Utc::now().timestamp_millis())?;
+        self.emit_event(
+            "core",
+            "account:authenticated",
+            serde_json::json!({ "account_id": acc.id, "username": acc.username, "sso": true }),
+        );
+        Ok(acc)
+    }
+
     pub fn list_characters(&self, account_id: Uuid) -> Result<Vec<Character>, DomainError> {
         self.storage.list_characters(account_id)
     }

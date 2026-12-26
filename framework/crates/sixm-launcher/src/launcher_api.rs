@@ -57,6 +57,12 @@ pub struct PersistedLauncherConfig {
     #[serde(default)]
     pub nickname_registered: bool,
     #[serde(default)]
+    pub sso_token: Option<String>,
+    #[serde(default)]
+    pub sso_expires_at_ms: Option<i64>,
+    #[serde(default)]
+    pub sso_authenticated: bool,
+    #[serde(default)]
     pub game_root: Option<String>,
     pub settings: LauncherSettings,
 }
@@ -167,6 +173,9 @@ pub struct LauncherUiState {
     pub profile_username: String,
     pub player_id: Option<String>,
     pub nickname_registered: bool,
+    pub sso_authenticated: bool,
+    pub sso_token: Option<String>,
+    pub sso_expires_at_ms: Option<i64>,
     pub profile_online: bool,
     pub settings: LauncherSettings,
     pub servers: Vec<ServerBrowserEntry>,
@@ -217,6 +226,9 @@ pub fn launcher_button_manifest() -> Vec<LauncherButtonSpec> {
         LauncherButtonSpec { id: "phone.add_contact", label: "Add Phone Contact", tab: "profile", description: "Add a contact to the player's SIXM phone via public /api/phone/contacts", params_schema: serde_json::json!({"name": "string", "number": "string"}) },
         LauncherButtonSpec { id: "phone.send_sms", label: "Send Phone SMS", tab: "profile", description: "Send a player SMS via public /api/phone/sms", params_schema: serde_json::json!({"from": "string", "text": "string"}) },
         LauncherButtonSpec { id: "profile.register_nickname", label: "Register Nickname", tab: "profile", description: "Register and persist player nickname with the Master Server Directory", params_schema: serde_json::json!({"nickname": "string"}) },
+        LauncherButtonSpec { id: "auth.register", label: "SSO Register", tab: "profile", description: "Register a global SixM SSO account (nickname + password) valid across all servers", params_schema: serde_json::json!({"nickname": "string", "password": "string"}) },
+        LauncherButtonSpec { id: "auth.login", label: "SSO Sign In", tab: "profile", description: "Sign in to global SixM SSO account (nickname + password) for all servers", params_schema: serde_json::json!({"nickname": "string", "password": "string"}) },
+        LauncherButtonSpec { id: "auth.logout", label: "SSO Sign Out", tab: "profile", description: "Sign out of global SixM SSO session on this launcher", params_schema: serde_json::json!({}) },
     ]
 }
 
@@ -269,6 +281,12 @@ impl LauncherRuntimeState {
             .as_ref()
             .map(|p| p.nickname_registered && !p.profile_username.trim().is_empty())
             .unwrap_or(false);
+        let sso_token = persisted.as_ref().and_then(|p| p.sso_token.clone());
+        let sso_expires_at_ms = persisted.as_ref().and_then(|p| p.sso_expires_at_ms);
+        let sso_authenticated = persisted
+            .as_ref()
+            .map(|p| p.sso_authenticated && p.sso_token.is_some())
+            .unwrap_or(false);
 
         let servers = vec![ServerBrowserEntry {
             id: "vice-life-dev".into(),
@@ -315,6 +333,9 @@ impl LauncherRuntimeState {
             profile_username,
             player_id,
             nickname_registered,
+            sso_authenticated,
+            sso_token,
+            sso_expires_at_ms,
             profile_online: true,
             settings: default_settings,
             servers,
@@ -610,6 +631,9 @@ impl LauncherRuntimeState {
                                     directory_url: st.directory_url.clone(),
                                     player_id: st.player_id.clone(),
                                     nickname_registered: true,
+                                    sso_token: st.sso_token.clone(),
+                                    sso_expires_at_ms: st.sso_expires_at_ms,
+                                    sso_authenticated: st.sso_authenticated,
                                     game_root: Some(self.config.game_root.to_string_lossy().into_owned()),
                                     settings: st.settings.clone(),
                                 }
@@ -644,6 +668,9 @@ impl LauncherRuntimeState {
                                     directory_url: st.directory_url.clone(),
                                     player_id: st.player_id.clone(),
                                     nickname_registered: true,
+                                    sso_token: st.sso_token.clone(),
+                                    sso_expires_at_ms: st.sso_expires_at_ms,
+                                    sso_authenticated: st.sso_authenticated,
                                     game_root: Some(self.config.game_root.to_string_lossy().into_owned()),
                                     settings: st.settings.clone(),
                                 }
@@ -726,6 +753,9 @@ impl LauncherRuntimeState {
                     directory_url: st.directory_url.clone(),
                     player_id: st.player_id.clone(),
                     nickname_registered: st.nickname_registered,
+                    sso_token: st.sso_token.clone(),
+                    sso_expires_at_ms: st.sso_expires_at_ms,
+                    sso_authenticated: st.sso_authenticated,
                     game_root: Some(self.config.game_root.to_string_lossy().into_owned()),
                     settings: saved.clone(),
                 };
@@ -740,6 +770,123 @@ impl LauncherRuntimeState {
                     serde_json::to_value(saved).unwrap_or(Value::Null),
                 )
             }
+            "auth.register" | "auth.login" => {
+                let is_register = req.action_id == "auth.register";
+                let raw_nick = req
+                    .params
+                    .get("nickname")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let password = req
+                    .params
+                    .get("password")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if raw_nick.len() < 3 || raw_nick.len() > 24 {
+                    (false, "Nickname must be 3-24 characters".into(), Value::Null)
+                } else if password.len() < 6 {
+                    (false, "Password must be at least 6 characters".into(), Value::Null)
+                } else {
+                    let dir_url = self.ui_state.read().unwrap().directory_url.clone();
+                    let endpoint = if is_register { "/api/sso/register" } else { "/api/sso/login" };
+                    let url = format!("{}{}", dir_url.trim_end_matches('/'), endpoint);
+                    let resp = self
+                        .http
+                        .post(&url)
+                        .json(&serde_json::json!({ "nickname": raw_nick, "password": password }))
+                        .timeout(std::time::Duration::from_millis(3000))
+                        .send()
+                        .await;
+                    match resp {
+                        Ok(r) if r.status().is_success() => {
+                            let body = r.json::<Value>().await.unwrap_or_default();
+                            let nick = body
+                                .get("nickname")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or(&raw_nick)
+                                .to_string();
+                            let uid = body
+                                .get("global_user_id")
+                                .and_then(|v| v.as_str())
+                                .map(String::from);
+                            let sso_tok = body
+                                .get("sso_token")
+                                .and_then(|v| v.as_str())
+                                .map(String::from);
+                            let exp_ms = body.get("expires_at_ms").and_then(|v| v.as_i64());
+                            let persisted = {
+                                let mut st = self.ui_state.write().unwrap();
+                                st.profile_username = nick.clone();
+                                st.player_id = uid.clone();
+                                st.nickname_registered = true;
+                                st.sso_token = sso_tok.clone();
+                                st.sso_expires_at_ms = exp_ms;
+                                st.sso_authenticated = sso_tok.is_some();
+                                st.directory_online = true;
+                                PersistedLauncherConfig {
+                                    profile_username: st.profile_username.clone(),
+                                    quick_connect_url: st.quick_connect_url.clone(),
+                                    directory_url: st.directory_url.clone(),
+                                    player_id: st.player_id.clone(),
+                                    nickname_registered: true,
+                                    sso_token: st.sso_token.clone(),
+                                    sso_expires_at_ms: st.sso_expires_at_ms,
+                                    sso_authenticated: st.sso_authenticated,
+                                    game_root: Some(self.config.game_root.to_string_lossy().into_owned()),
+                                    settings: st.settings.clone(),
+                                }
+                            };
+                            let _ = save_persisted_launcher_config(&persisted);
+                            (
+                                true,
+                                format!("Signed in via SixM Global SSO as '{nick}'"),
+                                serde_json::json!({
+                                    "nickname": nick,
+                                    "global_user_id": uid,
+                                    "sso_authenticated": true,
+                                }),
+                            )
+                        }
+                        Ok(r) => {
+                            let status = r.status();
+                            let body = r.json::<Value>().await.unwrap_or_default();
+                            let err = body
+                                .get("error")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("SSO authentication failed")
+                                .to_string();
+                            (false, format!("SixM SSO ({status}): {err}"), Value::Null)
+                        }
+                        Err(e) => (false, format!("SixM SSO Directory unreachable: {e}"), Value::Null),
+                    }
+                }
+            }
+            "auth.logout" => {
+                let persisted = {
+                    let mut st = self.ui_state.write().unwrap();
+                    st.sso_token = None;
+                    st.sso_expires_at_ms = None;
+                    st.sso_authenticated = false;
+                    st.nickname_registered = false;
+                    PersistedLauncherConfig {
+                        profile_username: st.profile_username.clone(),
+                        quick_connect_url: st.quick_connect_url.clone(),
+                        directory_url: st.directory_url.clone(),
+                        player_id: st.player_id.clone(),
+                        nickname_registered: false,
+                        sso_token: None,
+                        sso_expires_at_ms: None,
+                        sso_authenticated: false,
+                        game_root: Some(self.config.game_root.to_string_lossy().into_owned()),
+                        settings: st.settings.clone(),
+                    }
+                };
+                let _ = save_persisted_launcher_config(&persisted);
+                (true, "Signed out of SixM Global SSO".into(), serde_json::json!({ "sso_authenticated": false }))
+            }
             "hero.play" => {
                 let dry_run = req
                     .params
@@ -747,12 +894,15 @@ impl LauncherRuntimeState {
                     .and_then(|v| v.as_bool())
                     .unwrap_or(true);
                 let install = detect_vodka_install(&self.config.game_root);
-                let (variant_str, ws_url, username) = {
+                let (variant_str, ws_url, username, auth_token) = {
                     let st = self.ui_state.read().unwrap();
                     (
                         st.settings.runner_variant.clone(),
                         st.settings.server_ws_url.clone(),
                         st.profile_username.clone(),
+                        st.sso_token
+                            .clone()
+                            .unwrap_or_else(|| "vodka-dev-token".into()),
                     )
                 };
                 let variant = if variant_str == "vodka_rdna" {
@@ -769,7 +919,7 @@ impl LauncherRuntimeState {
                     &staging_dir,
                     &ws_url,
                     &username,
-                    "vodka-dev-token",
+                    &auth_token,
                     "127.0.0.1:7780",
                     nui_token.as_deref(),
                 )
@@ -793,13 +943,13 @@ impl LauncherRuntimeState {
                                 }),
                             )
                         } else {
-                            // Live launch: write sixm-vodka.ini into VodkaLauncher/mods too so ASI reads selected server
+                            // Live launch: write sixm-vodka.ini into VodkaLauncher/mods too so ASI reads selected server & SSO token
                             let vodka_mods_dir = self.config.game_root.join("VodkaLauncher/mods");
                             let _ = write_vodka_sidecar_ini(
                                 &vodka_mods_dir,
                                 &ws_url,
                                 &username,
-                                "vodka-dev-token",
+                                &auth_token,
                                 "127.0.0.1:7780",
                                 nui_token.as_deref(),
                             );
