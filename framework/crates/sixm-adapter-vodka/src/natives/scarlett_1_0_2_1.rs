@@ -65,18 +65,32 @@ pub enum NativeId {
     SetMaxWantedLevel2,
     TaskJump,
     SetPedIntoVehicle,
-    // Vehicle Spawn & Tuning (journal#64)
+    // Vehicle Spawn & Tuning (journal#64, journal#157)
     VehicleIsValidModelHash,
+    IsThisModelACar,
+    IsThisModelABike,
+    IsThisModelABicycle,
+    IsThisModelAQuadbike,
+    IsThisModelABoat,
+    IsThisModelAHeli,
+    IsThisModelAPlane,
+    IsThisModelABus,
     CreateVehicleAsync,
     DeleteVehicle,
     SetVehicleModKit,
     SetVehicleLivery,
     SetVehicleOnGroundProperly,
-    // Weapon Collections & Attachments (journal#64)
+    // Weapon Collections & Attachments (journal#64, journal#158)
     GiveWeaponCollectionToPed,
     GiveWeaponToPedWithOptions,
+    CreateWeaponObjectAsync,
+    MakePedDropWeapon,
     CanWeaponGuidAcceptComponent,
     AddWeaponObjectComponents,
+    // Interactive World Objects & Pickups (journal#159)
+    CreateObject,
+    CreatePickup,
+    CreateKitObjectAsync,
     // Apparel / Outfit Collections (journal#64)
     CopyPedOutfitToCollection,
     InsertOutfitCollectionItem,
@@ -110,6 +124,25 @@ pub enum NativeId {
     GetMobilePhoneModelForPed,
     DestroyMobilePhoneForPed,
     GetTextMessageSlotCount,
+    // Model Validation & Streaming (journal#159, journal#160)
+    IsModelValid,
+    IsModelAPed,
+    IsModelInCdimage,
+    // Character Stats & Protagonist / Inter-Character Relationships (journal#161)
+    GetRelationshipValue,
+    SetRelationshipValue,
+    GetRelationshipState,
+    SetRelationshipState,
+    GetRelationshipTier,
+    SetPerscharRelationshipScore,
+    SetRelationshipBetweenGroups,
+    SetStoryCharacterTemperamentValue,
+    GetStoryCharacterTemperamentValue,
+    SetPedMaxHealth,
+    ForceSetPedArmourOnBodyPart,
+    ChangePedStamina,
+    StatIdSetInt,
+    StatIdGetInt,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -186,18 +219,32 @@ pub const SCARLETT_1_0_2_1_NATIVES: &[NativeEntry] = &[
     NativeEntry { id: NativeId::SetMaxWantedLevel2, name: "PLAYER::_SET_MAX_WANTED_LEVEL_2", hash: 0xEA51341D15921F32, rva: 0x03E9_0BC0 },
     NativeEntry { id: NativeId::TaskJump, name: "TASK::TASK_JUMP", hash: 0xFB1F984EF51BF79E, rva: 0x044C_6EF0 },
     NativeEntry { id: NativeId::SetPedIntoVehicle, name: "PED::SET_PED_INTO_VEHICLE", hash: 0x61E3F9C208A4F29D, rva: 0x04BF_8EA0 },
-    // Vehicle Spawn & Tuning (journal#64)
+    // Vehicle Spawn & Tuning (journal#64, journal#157)
     NativeEntry { id: NativeId::VehicleIsValidModelHash, name: "VEHICLE::_VEHICLE_IS_VALID_MODEL_HASH", hash: 0x34EC359184E16AE4, rva: 0x04A9_6E20 },
+    NativeEntry { id: NativeId::IsThisModelACar, name: "VEHICLE::IS_THIS_MODEL_A_CAR", hash: 0x6241EB3F464A92E9, rva: 0x04A8_98A0 },
+    NativeEntry { id: NativeId::IsThisModelABike, name: "VEHICLE::IS_THIS_MODEL_A_BIKE", hash: 0xDEDA33888CCE42E0, rva: 0x04A8_9780 },
+    NativeEntry { id: NativeId::IsThisModelABicycle, name: "VEHICLE::IS_THIS_MODEL_A_BICYCLE", hash: 0xD7CA5AE9D45F5198, rva: 0x04A8_96C0 },
+    NativeEntry { id: NativeId::IsThisModelAQuadbike, name: "VEHICLE::IS_THIS_MODEL_A_QUADBIKE", hash: 0xEAFCEB0E8164EABF, rva: 0x04A8_99C0 },
+    NativeEntry { id: NativeId::IsThisModelABoat, name: "VEHICLE::IS_THIS_MODEL_A_BOAT", hash: 0xA48BC4EA86630383, rva: 0x04A8_97E0 },
+    NativeEntry { id: NativeId::IsThisModelAHeli, name: "VEHICLE::IS_THIS_MODEL_A_HELI", hash: 0xB9874E62FB539C94, rva: 0x04A8_9900 },
+    NativeEntry { id: NativeId::IsThisModelAPlane, name: "VEHICLE::IS_THIS_MODEL_A_PLANE", hash: 0x535078529427C5E3, rva: 0x04A8_9960 },
+    NativeEntry { id: NativeId::IsThisModelABus, name: "VEHICLE::_IS_THIS_MODEL_A_BUS", hash: 0x53852E42645E00E9, rva: 0x04A8_9840 },
     NativeEntry { id: NativeId::CreateVehicleAsync, name: "VEHICLE::_CREATE_VEHICLE_FROM_SETUP_ASYNC", hash: 0xE964952958DEF7B3, rva: 0x04A8_0260 },
     NativeEntry { id: NativeId::DeleteVehicle, name: "VEHICLE::DELETE_VEHICLE", hash: 0x73B58F071DF56F62, rva: 0x04A8_0530 },
     NativeEntry { id: NativeId::SetVehicleModKit, name: "VEHICLE::SET_VEHICLE_MOD_KIT", hash: 0x3A33F4F946FA55EE, rva: 0x04A9_3DF0 },
     NativeEntry { id: NativeId::SetVehicleLivery, name: "VEHICLE::SET_VEHICLE_LIVERY", hash: 0xED60C59FF0F96510, rva: 0x04A8_C7D0 },
     NativeEntry { id: NativeId::SetVehicleOnGroundProperly, name: "VEHICLE::SET_VEHICLE_ON_GROUND_PROPERLY", hash: 0xFE1F80AD8D9CCCDA, rva: 0x04A9_4020 },
-    // Weapon Collections & Attachments (journal#64)
+    // Weapon Collections & Attachments (journal#64, journal#158)
     NativeEntry { id: NativeId::GiveWeaponCollectionToPed, name: "WEAPON::_GIVE_WEAPON_COLLECTION_TO_PED", hash: 0x338DA2FB7665FB50, rva: 0x04A8_7EA0 },
     NativeEntry { id: NativeId::GiveWeaponToPedWithOptions, name: "WEAPON::_GIVE_WEAPON_TO_PED_WITH_OPTIONS", hash: 0xF6B90B9A3B4F8493, rva: 0x04A8_7F20 },
+    NativeEntry { id: NativeId::CreateWeaponObjectAsync, name: "WEAPON::_CREATE_WEAPON_OBJECT_ASYNC", hash: 0x369B62E9F091CA37, rva: 0x04A8_03B0 },
+    NativeEntry { id: NativeId::MakePedDropWeapon, name: "WEAPON::MAKE_PED_DROP_WEAPON", hash: 0x1AFD2C98310B39A2, rva: 0x04A8_BCE0 },
     NativeEntry { id: NativeId::CanWeaponGuidAcceptComponent, name: "WEAPON::_CAN_WEAPON_GUID_ACCEPT_COMPONENT", hash: 0xD7FA81D97726E299, rva: 0x04A7_F750 },
     NativeEntry { id: NativeId::AddWeaponObjectComponents, name: "WEAPON::_ADD_WEAPON_OBJECT_COMPONENTS", hash: 0x7EB4D8252084C7E1, rva: 0x04A7_E7C0 },
+    // Interactive World Objects & Pickups (journal#159)
+    NativeEntry { id: NativeId::CreateObject, name: "OBJECT::CREATE_OBJECT", hash: 0x62D7F2A8EC299D67, rva: 0x04C1_2A70 },
+    NativeEntry { id: NativeId::CreatePickup, name: "OBJECT::CREATE_PICKUP", hash: 0xC22A05A7045F73AF, rva: 0x04C1_2CA0 },
+    NativeEntry { id: NativeId::CreateKitObjectAsync, name: "OBJECT::_CREATE_KIT_OBJECT_ASYNC", hash: 0x38DF8677F06E106C, rva: 0x03E8_38F0 },
     // Apparel / Outfit Collections (journal#64)
     NativeEntry { id: NativeId::CopyPedOutfitToCollection, name: "MISC::_COPY_PED_OUTFIT_TO_COLLECTION", hash: 0xB50C7619AE6B8700, rva: 0x03E8_3710 },
     NativeEntry { id: NativeId::InsertOutfitCollectionItem, name: "MISC::_INSERT_OUTFIT_COLLECTION_ITEM", hash: 0x702229C7017811F7, rva: 0x03E8_2810 },
@@ -231,6 +278,25 @@ pub const SCARLETT_1_0_2_1_NATIVES: &[NativeEntry] = &[
     NativeEntry { id: NativeId::GetMobilePhoneModelForPed, name: "MOBILE::_GET_MOBILE_PHONE_MODEL_FOR_PED", hash: 0xC9C4698B309482AE, rva: 0x04C1_8300 },
     NativeEntry { id: NativeId::DestroyMobilePhoneForPed, name: "MOBILE::_DESTROY_MOBILE_PHONE_FOR_PED", hash: 0x90BBF18029130F9D, rva: 0x04C1_2E30 },
     NativeEntry { id: NativeId::GetTextMessageSlotCount, name: "MISC::_GET_TEXT_MESSAGE_SLOT_COUNT", hash: 0x1E39988B8EE0911D, rva: 0x03CD_3550 },
+    // Model Validation & Streaming (journal#159, journal#160)
+    NativeEntry { id: NativeId::IsModelValid, name: "STREAMING::IS_MODEL_VALID", hash: 0xF848F103C6D37271, rva: 0x0445_F9B0 },
+    NativeEntry { id: NativeId::IsModelAPed, name: "STREAMING::IS_MODEL_A_PED", hash: 0x292E82253C0F6216, rva: 0x0446_04E0 },
+    NativeEntry { id: NativeId::IsModelInCdimage, name: "STREAMING::IS_MODEL_IN_CDIMAGE", hash: 0x8E930071290C4928, rva: 0x0446_99E0 },
+    // Character Stats & Protagonist / Inter-Character Relationships (journal#161)
+    NativeEntry { id: NativeId::GetRelationshipValue, name: "PLAYER::_GET_RELATIONSHIP_VALUE", hash: 0x90E741FD01D39097, rva: 0x0450_18B0 },
+    NativeEntry { id: NativeId::SetRelationshipValue, name: "PLAYER::_SET_RELATIONSHIP_VALUE", hash: 0xE511D254B392363D, rva: 0x0450_8950 },
+    NativeEntry { id: NativeId::GetRelationshipState, name: "PLAYER::_GET_RELATIONSHIP_STATE", hash: 0x079CC8ACD422F8FD, rva: 0x0450_1810 },
+    NativeEntry { id: NativeId::SetRelationshipState, name: "PLAYER::_SET_RELATIONSHIP_STATE", hash: 0x3F29BC097139E9E0, rva: 0x0450_8860 },
+    NativeEntry { id: NativeId::GetRelationshipTier, name: "PLAYER::_GET_RELATIONSHIP_TIER", hash: 0x1042FF45EADB37E1, rva: 0x0450_1860 },
+    NativeEntry { id: NativeId::SetPerscharRelationshipScore, name: "PERSCHAR::_SET_PERSCHAR_RELATIONSHIP_SCORE", hash: 0x33D253FD995F1CE2, rva: 0x0450_7090 },
+    NativeEntry { id: NativeId::SetRelationshipBetweenGroups, name: "PED::SET_RELATIONSHIP_BETWEEN_GROUPS", hash: 0xC8A5C85240DA1476, rva: 0x04BD_B410 },
+    NativeEntry { id: NativeId::SetStoryCharacterTemperamentValue, name: "PLAYER::_SET_STORY_CHARACTER_TEMPERAMENT_VALUE", hash: 0x4FA3A918D3A62600, rva: 0x0450_8D50 },
+    NativeEntry { id: NativeId::GetStoryCharacterTemperamentValue, name: "PLAYER::_GET_STORY_CHARACTER_TEMPERAMENT_VALUE", hash: 0xDBC5FD94E329B1B7, rva: 0x0450_2060 },
+    NativeEntry { id: NativeId::SetPedMaxHealth, name: "PED::SET_PED_MAX_HEALTH", hash: 0xB0CBE62C0A09C873, rva: 0x04BD_9830 },
+    NativeEntry { id: NativeId::ForceSetPedArmourOnBodyPart, name: "PED::_FORCE_SET_PED_ARMOUR_ON_BODY_PART", hash: 0xD4074D363491668F, rva: 0x04BC_A200 },
+    NativeEntry { id: NativeId::ChangePedStamina, name: "PED::CHANGE_PED_STAMINA", hash: 0x3F1794613C2B48AB, rva: 0x04BC_75B0 },
+    NativeEntry { id: NativeId::StatIdSetInt, name: "STATS::STAT_ID_SET_INT", hash: 0x6A19A1115B220A20, rva: 0x0446_40B0 },
+    NativeEntry { id: NativeId::StatIdGetInt, name: "STATS::STAT_ID_GET_INT", hash: 0x37FD10C1898043D5, rva: 0x0446_3DE0 },
 ];
 
 pub fn lookup_native_rva(id: NativeId) -> Option<u32> {

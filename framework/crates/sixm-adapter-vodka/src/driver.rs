@@ -194,6 +194,25 @@ struct PendingVehicleSpawn {
     wait_ticks: u32,
 }
 
+#[derive(Debug, Clone)]
+struct PendingPedSpawn {
+    model_hash64: u64,
+    position: Vec3,
+    heading: f32,
+    #[allow(dead_code)]
+    probe_id: Option<String>,
+    wait_ticks: u32,
+}
+
+#[derive(Debug, Clone)]
+struct PendingObjectSpawn {
+    model_hash64: u64,
+    position: Vec3,
+    dynamic: bool,
+    probe_id: Option<String>,
+    wait_ticks: u32,
+}
+
 struct EngineState {
     freeroam_unlocked: bool,
     terminated_scripts: Vec<String>,
@@ -215,6 +234,9 @@ struct EngineState {
     pending_teleport: Option<(Vec3, Option<f32>, bool)>,
     pending_handler_admin: Vec<AdminAction>,
     pending_vehicle_spawns: Vec<PendingVehicleSpawn>,
+    pending_ped_spawns: Vec<PendingPedSpawn>,
+    pending_object_spawns: Vec<PendingObjectSpawn>,
+    pending_ground_weapon_drops: Vec<(u32, Vec3, u32)>,
     last_spawned_vehicle: Option<EntityHandle128>,
     seen_unknown_event_sigs: std::collections::HashSet<u64>,
 }
@@ -269,6 +291,9 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                 pending_teleport: None,
                 pending_handler_admin: Vec::new(),
                 pending_vehicle_spawns: Vec::new(),
+                pending_ped_spawns: Vec::new(),
+                pending_object_spawns: Vec::new(),
+                pending_ground_weapon_drops: Vec::new(),
                 last_spawned_vehicle: None,
                 seen_unknown_event_sigs: std::collections::HashSet::new(),
             }),
@@ -945,6 +970,9 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                         AdminAction::GiveWeaponWithMods { .. }
                             | AdminAction::SpawnVehicle { .. }
                             | AdminAction::SpawnPed { .. }
+                            | AdminAction::SpawnGroundWeapon { .. }
+                            | AdminAction::SpawnWorldObject { .. }
+                            | AdminAction::SpawnPickup { .. }
                     ) && !can_invoke_managed_async_natives()
                     {
                         st.pending_handler_admin.push(action.clone());
@@ -1041,6 +1069,58 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
 
         if can_invoke_managed_async_natives() && !st.pending_vehicle_spawns.is_empty() {
             self.pump_pending_vehicle_spawns(&mut st, &mut ctx);
+        }
+
+        if can_invoke_managed_async_natives() && !st.pending_ped_spawns.is_empty() {
+            self.pump_pending_ped_spawns(&mut st, &mut ctx);
+        }
+
+        if can_invoke_managed_async_natives() && !st.pending_object_spawns.is_empty() {
+            self.pump_pending_object_spawns(&mut st, &mut ctx);
+        }
+
+        if !st.pending_ground_weapon_drops.is_empty() {
+            let mut next_drops = Vec::new();
+            for (whash, pos, ticks_left) in std::mem::take(&mut st.pending_ground_weapon_drops) {
+                if ticks_left > 1 {
+                    next_drops.push((whash, pos, ticks_left - 1));
+                    continue;
+                }
+                // Equip and drop onto the ground, then position at target (x, y, z)
+                ctx.reset();
+                ctx.push_handle(ped);
+                ctx.push_u32(whash);
+                ctx.push_bool(true);
+                ctx.push_i32(0);
+                ctx.push_bool(false);
+                ctx.push_bool(false);
+                ctx.push_i32(0);
+                self.invoker.invoke(NativeId::SetCurrentPedWeapon, &mut ctx);
+
+                ctx.reset();
+                ctx.push_handle(ped);
+                ctx.push_bool(true);
+                ctx.push_i32(0);
+                ctx.push_bool(false);
+                ctx.push_bool(false);
+                let ok_drop = self.invoker.invoke(NativeId::MakePedDropWeapon, &mut ctx);
+                let dropped = ctx.result_handle();
+                if ok_drop && dropped.is_valid() {
+                    self.apply_entity_transform(
+                        &mut ctx,
+                        dropped,
+                        EntityTransform {
+                            position: pos,
+                            ..Default::default()
+                        },
+                    );
+                }
+                crate::append_log_line(&format!(
+                    "[ground_weapon] MakePedDropWeapon hash=0x{:08x} pos=({:.1},{:.1},{:.1}) ok={} dropped=0x{:016x}:{:016x}",
+                    whash, pos.x, pos.y, pos.z, ok_drop, dropped.hi, dropped.lo
+                ));
+            }
+            st.pending_ground_weapon_drops = next_drops;
         }
 
         if let Some((pos, heading, _)) = st.pending_teleport {
@@ -1429,6 +1509,132 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
         st.pending_vehicle_spawns = remaining;
     }
 
+    fn pump_pending_ped_spawns(&self, st: &mut EngineState, ctx: &mut NativeContext) {
+        let mut remaining = Vec::new();
+        let pending = std::mem::take(&mut st.pending_ped_spawns);
+        let mut spawned_this_tick = false;
+        for mut req in pending {
+            if spawned_this_tick {
+                remaining.push(req);
+                continue;
+            }
+            req.wait_ticks += 1;
+            ctx.reset();
+            ctx.push_u64(req.model_hash64);
+            let loaded = self.invoker.invoke(NativeId::HasModelLoaded, ctx) && ctx.result_bool();
+            if !loaded {
+                if req.wait_ticks < 300 {
+                    if req.wait_ticks % 30 == 0 {
+                        ctx.reset();
+                        ctx.push_u64(req.model_hash64);
+                        self.invoker.invoke(NativeId::RequestModel, ctx);
+                    }
+                    remaining.push(req);
+                } else {
+                    crate::append_log_line(&format!(
+                        "[animal_ped] timeout waiting for model=0x{:016x} after {} ticks",
+                        req.model_hash64, req.wait_ticks
+                    ));
+                }
+                continue;
+            }
+            let safe_th = current_safe_type_handle();
+            if safe_th < 0 && ORIG_SCRIPT_TICK.load(Ordering::Acquire) != 0 {
+                remaining.push(req);
+                continue;
+            }
+            let th_u32 = if safe_th >= 0 { safe_th as u32 } else { 0 };
+            let xy_packed = (req.position.x.to_bits() as u64)
+                | ((req.position.y.to_bits() as u64) << 32);
+            ctx.reset();
+            ctx.push_u32(req.model_hash64 as u32);
+            ctx.push_u64(xy_packed);
+            ctx.push_u64(req.position.z.to_bits() as u64);
+            ctx.push_f32(req.heading);
+            ctx.push_bool(false);
+            ctx.push_bool(false);
+            ctx.push_bool(false);
+            ctx.push_u64(0);
+            ctx.push_bool(false);
+            ctx.push_f32(0.0);
+            ctx.push_u64(0);
+            ctx.push_u32(th_u32);
+            let ok_ped = self.invoker.invoke(NativeId::CreatePedWithFlags, ctx);
+            let ped_ret = ctx.result_u64();
+            crate::append_log_line(&format!(
+                "[animal_ped] CreatePedWithFlags model64=0x{:016x} pos=({:.1},{:.1},{:.1}) hdg={:.1} wait={} th={} ok={} ret=0x{:016x}",
+                req.model_hash64, req.position.x, req.position.y, req.position.z, req.heading, req.wait_ticks, th_u32, ok_ped, ped_ret
+            ));
+            ctx.reset();
+            ctx.push_u64(req.model_hash64);
+            self.invoker.invoke(NativeId::SetModelAsNoLongerNeeded, ctx);
+            spawned_this_tick = true;
+        }
+        st.pending_ped_spawns = remaining;
+    }
+
+    fn pump_pending_object_spawns(&self, st: &mut EngineState, ctx: &mut NativeContext) {
+        let mut remaining = Vec::new();
+        let pending = std::mem::take(&mut st.pending_object_spawns);
+        let mut spawned_this_tick = false;
+        for mut req in pending {
+            if spawned_this_tick {
+                remaining.push(req);
+                continue;
+            }
+            req.wait_ticks += 1;
+            ctx.reset();
+            ctx.push_u64(req.model_hash64);
+            let loaded = self.invoker.invoke(NativeId::HasModelLoaded, ctx) && ctx.result_bool();
+            if !loaded {
+                if req.wait_ticks < 300 {
+                    if req.wait_ticks % 30 == 0 {
+                        ctx.reset();
+                        ctx.push_u64(req.model_hash64);
+                        self.invoker.invoke(NativeId::RequestModel, ctx);
+                    }
+                    remaining.push(req);
+                } else {
+                    crate::append_log_line(&format!(
+                        "[world_object] timeout waiting for model=0x{:016x} after {} ticks probe={:?}",
+                        req.model_hash64, req.wait_ticks, req.probe_id
+                    ));
+                }
+                continue;
+            }
+            let safe_th = current_safe_type_handle();
+            if safe_th < 0 && ORIG_SCRIPT_TICK.load(Ordering::Acquire) != 0 {
+                remaining.push(req);
+                continue;
+            }
+            let th_u32 = if safe_th >= 0 { safe_th as u32 } else { 0 };
+            let pos_xy = (req.position.x.to_bits() as u64) | ((req.position.y.to_bits() as u64) << 32);
+            let pos_z = req.position.z.to_bits() as u64;
+            ctx.reset();
+            ctx.push_u64(req.model_hash64);
+            ctx.push_u64(pos_xy);
+            ctx.push_u64(pos_z);
+            ctx.push_bool(false);
+            ctx.push_bool(false);
+            ctx.push_u64(0);
+            ctx.push_bool(req.dynamic);
+            ctx.push_i32(0);
+            ctx.push_u64(0);
+            ctx.push_u32(th_u32);
+            let ok = self.invoker.invoke(NativeId::CreateObject, ctx);
+            let ret = ctx.result_u64();
+            crate::append_log_line(&format!(
+                "[world_object] CreateObject model=0x{:016x} pos=({:.1},{:.1},{:.1}) dyn={} wait={} th={} ok={} ret=0x{:016x} probe={:?}",
+                req.model_hash64, req.position.x, req.position.y, req.position.z, req.dynamic, req.wait_ticks, th_u32, ok, ret, req.probe_id
+            ));
+            ctx.reset();
+            ctx.push_u64(req.model_hash64);
+            self.invoker.invoke(NativeId::SetModelAsNoLongerNeeded, ctx);
+            spawned_this_tick = true;
+        }
+        st.pending_object_spawns = remaining;
+    }
+
     fn apply_admin_action(
         &self,
         st: &mut EngineState,
@@ -1658,33 +1864,64 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                 weapon_hash,
                 ..
             } => {
-                // Binary-verified RAGE 9 1.0.2.1 PED::_CLONE_PED_ASYNC (0x04BC8A50) 8-slot ABI:
-                // [+0x00..+0x0F]=EntityHandle128 ped, [+0x10]=bool isNet, [+0x18]=bool bScriptHost,
-                // [+0x20]=u64(0), [+0x28]=bool copyHeadBlend, [+0x30]=u64 cancelToken, [+0x38]=i32 typeHandle
-                // MUST pass validated safe_th from GtaThread->m_TypeTable (blind 0 crashes CreateManagedTask).
                 let safe_th = current_safe_type_handle();
                 if safe_th < 0 && ORIG_SCRIPT_TICK.load(Ordering::Acquire) != 0 {
                     crate::append_log_line(&format!(
-                        "[remote_ped] CLONE_PED_ASYNC skipped: safe_th=-1 ped=0x{:016x}:{:016x}",
+                        "[remote_ped] SpawnPed skipped: safe_th=-1 ped=0x{:016x}:{:016x}",
                         ped.hi, ped.lo
                     ));
                     return;
                 }
                 let th_u32 = if safe_th >= 0 { safe_th as u32 } else { 0 };
-                ctx.reset();
-                ctx.push_handle(ped);
-                ctx.push_bool(false);
-                ctx.push_bool(false);
-                ctx.push_u64(0);
-                ctx.push_bool(true);
-                ctx.push_u64(0);
-                ctx.push_u32(th_u32);
-                let ok_clone = self.invoker.invoke(NativeId::ClonePedAsync, ctx);
-                let clone_ret = ctx.result_u64();
-                crate::append_log_line(&format!(
-                    "[remote_ped] CLONE_PED_ASYNC ped=0x{:016x}:{:016x} req_hash=0x{:08x} pos=({:.1},{:.1},{:.1}) hdg={:.1} wep={:?} th={} ok={} ret=0x{:016x}",
-                    ped.hi, ped.lo, model_hash, position.x, position.y, position.z, heading, weapon_hash, th_u32, ok_clone, clone_ret
-                ));
+
+                if *model_hash == 0 || *model_hash == 0x1580_CE30 {
+                    // Binary-verified RAGE 9 1.0.2.1 PED::_CLONE_PED_ASYNC (0x04BC8A50) 8-slot ABI:
+                    // Clones the local player's already-resident ped immediately with zero model streaming!
+                    ctx.reset();
+                    ctx.push_handle(ped);
+                    ctx.push_bool(false);
+                    ctx.push_bool(false);
+                    ctx.push_u64(0);
+                    ctx.push_bool(true);
+                    ctx.push_u64(0);
+                    ctx.push_u32(th_u32);
+                    let ok_clone = self.invoker.invoke(NativeId::ClonePedAsync, ctx);
+                    let clone_ret = ctx.result_u64();
+                    crate::append_log_line(&format!(
+                        "[remote_ped] CLONE_PED_ASYNC ped=0x{:016x}:{:016x} req_hash=0x{:08x} pos=({:.1},{:.1},{:.1}) hdg={:.1} wep={:?} th={} ok={} ret=0x{:016x}",
+                        ped.hi, ped.lo, model_hash, position.x, position.y, position.z, heading, weapon_hash, th_u32, ok_clone, clone_ret
+                    ));
+                } else {
+                    // Resolve a verified 64-bit ped/animal model hash in CModelInfo and stream via
+                    // RequestModel -> HasModelLoaded before calling PED::_CREATE_PED_WITH_FLAGS.
+                    let resolved64 = resolve_live_ped_model_hash64(*model_hash, &self.invoker, ctx)
+                        .unwrap_or(*model_hash as u64);
+                    ctx.reset();
+                    ctx.push_u64(resolved64);
+                    let valid = self.invoker.invoke(NativeId::IsModelValid, ctx) && ctx.result_bool();
+                    if !valid && ORIG_SCRIPT_TICK.load(Ordering::Acquire) != 0 {
+                        crate::append_log_line(&format!(
+                            "[animal_ped] skipped invalid ped model req=0x{:08x} resolved=0x{:016x}",
+                            model_hash, resolved64
+                        ));
+                    } else {
+                        ctx.reset();
+                        ctx.push_u64(resolved64);
+                        self.invoker.invoke(NativeId::RequestModel, ctx);
+                        crate::append_log_line(&format!(
+                            "[animal_ped] queued RequestModel req=0x{:08x} resolved=0x{:016x} pos=({:.1},{:.1},{:.1}) hdg={:.1}",
+                            model_hash, resolved64, position.x, position.y, position.z, heading
+                        ));
+                        st.pending_ped_spawns.push(PendingPedSpawn {
+                            model_hash64: resolved64,
+                            position: *position,
+                            heading: *heading,
+                            probe_id: None,
+                            wait_ticks: 0,
+                        });
+                        self.pump_pending_ped_spawns(st, ctx);
+                    }
+                }
             }
             AdminAction::DeleteSpawnedVehicle => {
                 if let Some(mut prev) = st.last_spawned_vehicle.take() {
@@ -2063,6 +2300,256 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                     }
                 }
             }
+            AdminAction::SpawnGroundWeapon {
+                weapon_hash,
+                position,
+                probe_id,
+                ..
+            } => {
+                // Reliable crash-free ground weapon spawn:
+                // 1. Give & stream weapon via GiveWeaponToPedWithOptions (validated safe_th)
+                // 2. Equip and drop onto the ground via WEAPON::MAKE_PED_DROP_WEAPON (0x04A8BCE0)
+                //    after streaming settles, then place at exact target (x, y, z).
+                let safe_th = current_safe_type_handle();
+                let th_u32 = if safe_th >= 0 { safe_th as u32 } else { 0 };
+                ctx.reset();
+                ctx.push_handle(ped);
+                ctx.push_u64(0);
+                ctx.push_u64(0);
+                ctx.push_u64(*weapon_hash as u64);
+                ctx.push_u64(0);
+                ctx.push_u64(120);
+                ctx.push_u64(0);
+                ctx.push_u64(0);
+                ctx.push_u32(th_u32);
+                let ok_give = self.invoker.invoke(NativeId::GiveWeaponToPedWithOptions, ctx);
+                let give_ret = ctx.result_u64();
+
+                ctx.reset();
+                ctx.push_handle(ped);
+                ctx.push_u32(*weapon_hash);
+                ctx.push_bool(true);
+                ctx.push_i32(0);
+                ctx.push_bool(false);
+                ctx.push_bool(false);
+                ctx.push_i32(0);
+                self.invoker.invoke(NativeId::SetCurrentPedWeapon, ctx);
+
+                let delay = 150 + (st.pending_ground_weapon_drops.len() as u32) * 30;
+                st.pending_ground_weapon_drops.push((*weapon_hash, *position, delay));
+                crate::append_log_line(&format!(
+                    "[ground_weapon] queued give+drop hash=0x{:08x} pos=({:.1},{:.1},{:.1}) th={} ok_give={} ret=0x{:016x} delay={} probe={:?}",
+                    weapon_hash, position.x, position.y, position.z, th_u32, ok_give, give_ret, delay, probe_id
+                ));
+            }
+            AdminAction::SpawnWorldObject {
+                model_hash,
+                position,
+                dynamic,
+                is_kit_item,
+                probe_id,
+            } => {
+                let safe_th = current_safe_type_handle();
+                let th_u32 = if safe_th >= 0 { safe_th as u32 } else { 0 };
+                let pos_xy = (position.x.to_bits() as u64) | ((position.y.to_bits() as u64) << 32);
+                let pos_z = position.z.to_bits() as u64;
+                if *is_kit_item {
+                    // Binary-verified OBJECT::_CREATE_KIT_OBJECT_ASYNC (0x03E838F0) 8-slot ABI:
+                    // [+0x00]=u32 itemHash, [+0x08..+0x17]=pos, [+0x18..+0x27]=rot, [+0x28]=bool, [+0x30]=cancel, [+0x38]=safe_th
+                    ctx.reset();
+                    ctx.push_u32(*model_hash as u32);
+                    ctx.push_u64(pos_xy);
+                    ctx.push_u64(pos_z);
+                    ctx.push_u64(0);
+                    ctx.push_u64(0);
+                    ctx.push_bool(true);
+                    ctx.push_u64(0);
+                    ctx.push_u32(th_u32);
+                    let ok = self.invoker.invoke(NativeId::CreateKitObjectAsync, ctx);
+                    let ret = ctx.result_u64();
+                    crate::append_log_line(&format!(
+                        "[world_object] CreateKitObjectAsync item=0x{:08x} pos=({:.1},{:.1},{:.1}) th={} ok={} ret=0x{:016x} probe={:?}",
+                        *model_hash as u32, position.x, position.y, position.z, th_u32, ok, ret, probe_id
+                    ));
+                } else {
+                    let resolved64 = resolve_live_object_model_hash64(*model_hash, &self.invoker, ctx)
+                        .unwrap_or(*model_hash);
+                    ctx.reset();
+                    ctx.push_u64(resolved64);
+                    let valid = self.invoker.invoke(NativeId::IsModelValid, ctx) && ctx.result_bool();
+                    if !valid && ORIG_SCRIPT_TICK.load(Ordering::Acquire) != 0 {
+                        crate::append_log_line(&format!(
+                            "[world_object] skipped invalid object model req=0x{:016x} resolved=0x{:016x} probe={:?}",
+                            model_hash, resolved64, probe_id
+                        ));
+                    } else {
+                        ctx.reset();
+                        ctx.push_u64(resolved64);
+                        self.invoker.invoke(NativeId::RequestModel, ctx);
+                        crate::append_log_line(&format!(
+                            "[world_object] queued RequestModel req=0x{:016x} resolved=0x{:016x} pos=({:.1},{:.1},{:.1}) dyn={} probe={:?}",
+                            model_hash, resolved64, position.x, position.y, position.z, dynamic, probe_id
+                        ));
+                        st.pending_object_spawns.push(PendingObjectSpawn {
+                            model_hash64: resolved64,
+                            position: *position,
+                            dynamic: *dynamic,
+                            probe_id: probe_id.clone(),
+                            wait_ticks: 0,
+                        });
+                        self.pump_pending_object_spawns(st, ctx);
+                    }
+                }
+            }
+            AdminAction::SpawnPickup {
+                pickup_hash,
+                position,
+                amount,
+                probe_id,
+            } => {
+                // Binary-verified OBJECT::CREATE_PICKUP (0x04C12CA0)
+                let pos_xy = (position.x.to_bits() as u64) | ((position.y.to_bits() as u64) << 32);
+                let pos_z = position.z.to_bits() as u64;
+                ctx.reset();
+                ctx.push_u32(*pickup_hash); // +0x00 pickupHash
+                ctx.push_u64(pos_xy);       // +0x08..+0x0F packed x, y
+                ctx.push_u64(pos_z);        // +0x10..+0x17 z
+                ctx.push_u32(0);            // +0x18 placementFlags
+                ctx.push_i32(*amount);      // +0x20 amount
+                ctx.push_bool(true);        // +0x28 p4
+                ctx.push_u32(0);            // +0x30 customModel
+                ctx.push_i32(0);            // +0x38 p6
+                ctx.push_f32(0.0);          // +0x40 p7
+                ctx.push_handle(EntityHandle128::default()); // +0x48..+0x57 entity
+                ctx.push_i32(0);            // +0x58 p9
+                let ok = self.invoker.invoke(NativeId::CreatePickup, ctx);
+                let h = ctx.result_handle();
+                crate::append_log_line(&format!(
+                    "[pickup] CreatePickup hash=0x{:08x} pos=({:.1},{:.1},{:.1}) amt={} ok={} handle=0x{:016x}:{:016x} probe={:?}",
+                    pickup_hash, position.x, position.y, position.z, amount, ok, h.hi, h.lo, probe_id
+                ));
+            }
+            AdminAction::SetCharacterStats {
+                max_health,
+                armour,
+                stamina_delta,
+                temperament,
+                character_hash,
+                probe_id,
+            } => {
+                if let Some(mh) = max_health {
+                    ctx.reset();
+                    ctx.push_handle(ped);
+                    ctx.push_i32(*mh);
+                    let ok = self.invoker.invoke(NativeId::SetPedMaxHealth, ctx);
+                    crate::append_log_line(&format!(
+                        "[char_stats] SetPedMaxHealth mh={} ok={} probe={:?}",
+                        mh, ok, probe_id
+                    ));
+                }
+                if let Some(arm) = armour {
+                    ctx.reset();
+                    ctx.push_handle(ped);
+                    ctx.push_f32(*arm);
+                    ctx.push_i32(0); // bodyPart 0 (torso)
+                    ctx.push_bool(false); // applyDamage=false
+                    let ok = self.invoker.invoke(NativeId::ForceSetPedArmourOnBodyPart, ctx);
+                    crate::append_log_line(&format!(
+                        "[char_stats] ForceSetPedArmourOnBodyPart armour={:.1} ok={} probe={:?}",
+                        arm, ok, probe_id
+                    ));
+                }
+                if let Some(stam) = stamina_delta {
+                    ctx.reset();
+                    ctx.push_handle(ped);
+                    ctx.push_f32(*stam);
+                    let ok = self.invoker.invoke(NativeId::ChangePedStamina, ctx);
+                    crate::append_log_line(&format!(
+                        "[char_stats] ChangePedStamina delta={:.1} ok={} probe={:?}",
+                        stam, ok, probe_id
+                    ));
+                }
+                if let Some(temp) = temperament {
+                    let ch = if *character_hash == 0 { 0x1580_CE30 } else { *character_hash };
+                    ctx.reset();
+                    ctx.push_u32(ch);
+                    let before_ok = self.invoker.invoke(NativeId::GetStoryCharacterTemperamentValue, ctx);
+                    let before_val = if before_ok { ctx.result_f32() } else { -1.0 };
+
+                    ctx.reset();
+                    ctx.push_u32(ch);
+                    ctx.push_f32(*temp);
+                    let ok = self.invoker.invoke(NativeId::SetStoryCharacterTemperamentValue, ctx);
+
+                    ctx.reset();
+                    ctx.push_u32(ch);
+                    let after_ok = self.invoker.invoke(NativeId::GetStoryCharacterTemperamentValue, ctx);
+                    let after_val = if after_ok { ctx.result_f32() } else { -1.0 };
+                    crate::append_log_line(&format!(
+                        "[char_stats] Temperament char=0x{:08x} before={:.2} set={:.2} after={:.2} ok={} probe={:?}",
+                        ch, before_val, temp, after_val, ok, probe_id
+                    ));
+                }
+            }
+            AdminAction::SetRelationship {
+                level,
+                state,
+                perschar_hash,
+                perschar_score,
+                group_relationship,
+                group1_hash,
+                group2_hash,
+                probe_id,
+            } => {
+                ctx.reset();
+                let _ = self.invoker.invoke(NativeId::GetRelationshipValue, ctx);
+                let before_val = ctx.result_f32();
+                ctx.reset();
+                let _ = self.invoker.invoke(NativeId::GetRelationshipState, ctx);
+                let before_state = ctx.result_i32();
+                ctx.reset();
+                let _ = self.invoker.invoke(NativeId::GetRelationshipTier, ctx);
+                let before_tier = ctx.result_i32();
+
+                if let Some(lvl) = level {
+                    ctx.reset();
+                    ctx.push_i32(*lvl);
+                    ctx.push_u32(0); // reason hash 0
+                    self.invoker.invoke(NativeId::SetRelationshipValue, ctx);
+                }
+                if let Some(st_val) = state {
+                    ctx.reset();
+                    ctx.push_i32(*st_val);
+                    self.invoker.invoke(NativeId::SetRelationshipState, ctx);
+                }
+                if let (Some(pc), Some(sc)) = (perschar_hash, perschar_score) {
+                    ctx.reset();
+                    ctx.push_u32(*pc);
+                    ctx.push_i32(*sc);
+                    self.invoker.invoke(NativeId::SetPerscharRelationshipScore, ctx);
+                }
+                if let (Some(rel), Some(g1), Some(g2)) = (group_relationship, group1_hash, group2_hash) {
+                    ctx.reset();
+                    ctx.push_i32(*rel);
+                    ctx.push_u32(*g1);
+                    ctx.push_u32(*g2);
+                    self.invoker.invoke(NativeId::SetRelationshipBetweenGroups, ctx);
+                }
+
+                ctx.reset();
+                let _ = self.invoker.invoke(NativeId::GetRelationshipValue, ctx);
+                let after_val = ctx.result_f32();
+                ctx.reset();
+                let _ = self.invoker.invoke(NativeId::GetRelationshipState, ctx);
+                let after_state = ctx.result_i32();
+                ctx.reset();
+                let _ = self.invoker.invoke(NativeId::GetRelationshipTier, ctx);
+                let after_tier = ctx.result_i32();
+                crate::append_log_line(&format!(
+                    "[relationship] before=(val={:.2},state={},tier={}) after=(val={:.2},state={},tier={}) perschar={:?}:{:?} group={:?} probe={:?}",
+                    before_val, before_state, before_tier, after_val, after_state, after_tier, perschar_hash, perschar_score, group_relationship, probe_id
+                ));
+            }
         }
         crate::append_log_line(&format!(
             "[admin_action] executed ped=0x{:016x}:{:016x} action={:?}",
@@ -2326,8 +2813,203 @@ fn can_invoke_managed_async_natives() -> bool {
         || (SCRIPT_HANDLER_ACTIVE.load(Ordering::Acquire) && current_safe_type_handle() >= 0)
 }
 
-/// Resolves a 32-bit catalog vehicle hash into a binary-verified 64-bit RAGE 9 model hash
-/// by scanning the live `CModelInfo` hash table at `base + 0x076D5CD0` (matching `0x1400BF810`).
+#[allow(dead_code)]
+fn resolve_model_hash64_by_lo32(hash32: u32) -> Option<u64> {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        const MODEL_TABLE_RVA: usize = 0x076D_5CD0;
+        const MODEL_BUCKET_COUNT_RVA: usize = 0x076D_5CD4;
+        const BUCKET_STRIDE: usize = 0x58;
+        let base = GAME_IMAGE_BASE.load(Ordering::Acquire);
+        if base == 0 || hash32 == 0 {
+            return None;
+        }
+        unsafe {
+            let num_buckets = (*((base + MODEL_BUCKET_COUNT_RVA) as *const u32) as usize).min(4096);
+            for b in 0..num_buckets {
+                let bucket = base + MODEL_TABLE_RVA + b * BUCKET_STRIDE;
+                let count = (*((bucket + 0x0C) as *const u32) as usize).min(4096);
+                if count == 0 {
+                    continue;
+                }
+                let keys_ptr = *((bucket + 0x10) as *const usize);
+                if !is_canonical_user_ptr(keys_ptr) {
+                    continue;
+                }
+                for i in 0..count {
+                    let key64 = *((keys_ptr as *const u64).add(i));
+                    if (key64 as u32) == hash32 {
+                        return Some(key64);
+                    }
+                }
+            }
+        }
+        None
+    }
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    {
+        let _ = hash32;
+        None
+    }
+}
+
+/// Scans `CModelInfo` (`0x076D5CD0`) for live ped models using `STREAMING::IS_MODEL_A_PED`.
+/// Matches exact `lo32 == hash32`, or if a sentinel (`0xFFFF_0200..`) / unmapped catalog hash is
+/// requested, picks a deterministic valid live ped from `CModelInfo`.
+fn resolve_live_ped_model_hash64<I: NativeInvoker>(
+    hash32: u32,
+    invoker: &I,
+    ctx: &mut NativeContext,
+) -> Option<u64> {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        const MODEL_TABLE_RVA: usize = 0x076D_5CD0;
+        const MODEL_BUCKET_COUNT_RVA: usize = 0x076D_5CD4;
+        const BUCKET_STRIDE: usize = 0x58;
+        let base = GAME_IMAGE_BASE.load(Ordering::Acquire);
+        if base == 0 {
+            return None;
+        }
+        let mut peds: Vec<u64> = Vec::new();
+        let mut exact: Option<u64> = None;
+        unsafe {
+            let num_buckets = (*((base + MODEL_BUCKET_COUNT_RVA) as *const u32) as usize).min(4096);
+            for b in 0..num_buckets {
+                let bucket = base + MODEL_TABLE_RVA + b * BUCKET_STRIDE;
+                let count = (*((bucket + 0x0C) as *const u32) as usize).min(4096);
+                if count == 0 {
+                    continue;
+                }
+                let keys_ptr = *((bucket + 0x10) as *const usize);
+                if !is_canonical_user_ptr(keys_ptr) {
+                    continue;
+                }
+                for i in 0..count {
+                    let key64 = *((keys_ptr as *const u64).add(i));
+                    ctx.reset();
+                    ctx.push_u64(key64);
+                    if invoker.invoke(NativeId::IsModelAPed, ctx) && ctx.result_bool() {
+                        if (key64 as u32) == hash32 {
+                            exact = Some(key64);
+                        }
+                        peds.push(key64);
+                    }
+                }
+            }
+        }
+        let chosen = exact.or_else(|| {
+            if peds.is_empty() {
+                None
+            } else {
+                let idx = (hash32 as usize) % peds.len();
+                Some(peds[idx])
+            }
+        });
+        crate::append_log_line(&format!(
+            "[animal_ped] CModelInfo scan: total_live_peds={} req=0x{:08x} exact={} chosen={:?}",
+            peds.len(),
+            hash32,
+            exact.is_some(),
+            chosen.map(|h| format!("0x{:016x}", h))
+        ));
+        chosen
+    }
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    {
+        let _ = (hash32, invoker, ctx);
+        None
+    }
+}
+
+/// Scans `CModelInfo` (`0x076D5CD0`) for live world prop/object models (`IS_MODEL_VALID` &&
+/// `!IS_MODEL_A_PED` && `!VEHICLE::_VEHICLE_IS_VALID_MODEL_HASH`).
+fn resolve_live_object_model_hash64<I: NativeInvoker>(
+    model_hash: u64,
+    invoker: &I,
+    ctx: &mut NativeContext,
+) -> Option<u64> {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        const MODEL_TABLE_RVA: usize = 0x076D_5CD0;
+        const MODEL_BUCKET_COUNT_RVA: usize = 0x076D_5CD4;
+        const BUCKET_STRIDE: usize = 0x58;
+        let base = GAME_IMAGE_BASE.load(Ordering::Acquire);
+        if base == 0 {
+            return None;
+        }
+        if model_hash > 0xFFFF_FFFF {
+            return Some(model_hash);
+        }
+        let hash32 = model_hash as u32;
+        let mut props: Vec<u64> = Vec::new();
+        let mut exact: Option<u64> = None;
+        unsafe {
+            let num_buckets = (*((base + MODEL_BUCKET_COUNT_RVA) as *const u32) as usize).min(4096);
+            for b in 0..num_buckets {
+                let bucket = base + MODEL_TABLE_RVA + b * BUCKET_STRIDE;
+                let count = (*((bucket + 0x0C) as *const u32) as usize).min(4096);
+                if count == 0 {
+                    continue;
+                }
+                let keys_ptr = *((bucket + 0x10) as *const usize);
+                if !is_canonical_user_ptr(keys_ptr) {
+                    continue;
+                }
+                for i in 0..count {
+                    let key64 = *((keys_ptr as *const u64).add(i));
+                    if (key64 as u32) == hash32 {
+                        exact = Some(key64);
+                    }
+                    if props.len() < 16 {
+                        ctx.reset();
+                        ctx.push_u64(key64);
+                        let is_ped = invoker.invoke(NativeId::IsModelAPed, ctx) && ctx.result_bool();
+                        if is_ped {
+                            continue;
+                        }
+                        ctx.reset();
+                        ctx.push_u64(key64);
+                        let is_veh = invoker.invoke(NativeId::VehicleIsValidModelHash, ctx) && ctx.result_bool();
+                        if is_veh {
+                            continue;
+                        }
+                        ctx.reset();
+                        ctx.push_u64(key64);
+                        let valid = invoker.invoke(NativeId::IsModelValid, ctx) && ctx.result_bool();
+                        if valid {
+                            props.push(key64);
+                        }
+                    }
+                }
+            }
+        }
+        let chosen = exact.or_else(|| {
+            if props.is_empty() {
+                None
+            } else {
+                let idx = (hash32 as usize) % props.len();
+                Some(props[idx])
+            }
+        });
+        crate::append_log_line(&format!(
+            "[world_object] CModelInfo scan: sampled_props={} req=0x{:08x} exact={} chosen={:?}",
+            props.len(),
+            hash32,
+            exact.is_some(),
+            chosen.map(|h| format!("0x{:016x}", h))
+        ));
+        chosen
+    }
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    {
+        let _ = (model_hash, invoker, ctx);
+        None
+    }
+}
+
+/// Resolves a 32-bit catalog vehicle hash (or category sentinel `0xFFFF_0001..0xFFFF_0008`)
+/// into a binary-verified 64-bit RAGE 9 model hash by scanning the live `CModelInfo` hash table
+/// at `base + 0x076D5CD0` (matching `0x1400BF810`) and classifying via `VEHICLE::IS_THIS_MODEL_A_*`.
 fn resolve_live_vehicle_model_hash64<I: NativeInvoker>(
     hash32: u32,
     invoker: &I,
@@ -2343,9 +3025,28 @@ fn resolve_live_vehicle_model_hash64<I: NativeInvoker>(
         if base == 0 {
             return None;
         }
+        let target_category_native: Option<(&str, NativeId)> = match hash32 {
+            0xFFFF_0001 => Some(("car", NativeId::IsThisModelACar)),
+            0xFFFF_0002 => Some(("bike", NativeId::IsThisModelABike)),
+            0xFFFF_0003 => Some(("bicycle", NativeId::IsThisModelABicycle)),
+            0xFFFF_0004 => Some(("quadbike", NativeId::IsThisModelAQuadbike)),
+            0xFFFF_0005 => Some(("boat", NativeId::IsThisModelABoat)),
+            0xFFFF_0006 => Some(("heli", NativeId::IsThisModelAHeli)),
+            0xFFFF_0007 => Some(("plane", NativeId::IsThisModelAPlane)),
+            0xFFFF_0008 => Some(("bus", NativeId::IsThisModelABus)),
+            _ => None,
+        };
+        let check_native = |inv: &I, c: &mut NativeContext, id: NativeId, key64: u64| -> bool {
+            c.reset();
+            c.push_u64(key64);
+            inv.invoke(id, c) && c.result_bool()
+        };
         unsafe {
             let num_buckets = (*((base + MODEL_BUCKET_COUNT_RVA) as *const u32) as usize).min(4096);
             let mut first_valid_vehicle: Option<u64> = None;
+            let mut category_match: Option<u64> = None;
+            let mut counts = [0u32; 8];
+            let mut total_vehicles = 0u32;
             for b in 0..num_buckets {
                 let bucket = base + MODEL_TABLE_RVA + b * BUCKET_STRIDE;
                 let count = (*((bucket + 0x0C) as *const u32) as usize).min(4096);
@@ -2361,35 +3062,44 @@ fn resolve_live_vehicle_model_hash64<I: NativeInvoker>(
                     if key64 == 0 {
                         continue;
                     }
-                    if (key64 as u32) == hash32 {
-                        ctx.reset();
-                        ctx.push_u64(key64);
-                        if invoker.invoke(NativeId::VehicleIsValidModelHash, ctx)
-                            && ctx.result_bool()
-                        {
-                            return Some(key64);
-                        }
+                    if !check_native(invoker, ctx, NativeId::VehicleIsValidModelHash, key64) {
+                        continue;
                     }
+                    total_vehicles += 1;
                     if first_valid_vehicle.is_none() {
-                        ctx.reset();
-                        ctx.push_u64(key64);
-                        if invoker.invoke(NativeId::VehicleIsValidModelHash, ctx)
-                            && ctx.result_bool()
-                        {
-                            crate::append_log_line(&format!(
-                "[vehicle] table scan num_buckets={} req=0x{:08x} fallback={:?}",
-                num_buckets,
-                hash32,
-                first_valid_vehicle.map(|h| format!("0x{h:016x}"))
-            ));
-            first_valid_vehicle = Some(key64);
+                        first_valid_vehicle = Some(key64);
+                    }
+                    if let Some((_, cat_id)) = target_category_native {
+                        if check_native(invoker, ctx, NativeId::IsThisModelACar, key64) { counts[0] += 1; }
+                        if check_native(invoker, ctx, NativeId::IsThisModelABike, key64) { counts[1] += 1; }
+                        if check_native(invoker, ctx, NativeId::IsThisModelABicycle, key64) { counts[2] += 1; }
+                        if check_native(invoker, ctx, NativeId::IsThisModelAQuadbike, key64) { counts[3] += 1; }
+                        if check_native(invoker, ctx, NativeId::IsThisModelABoat, key64) { counts[4] += 1; }
+                        if check_native(invoker, ctx, NativeId::IsThisModelAHeli, key64) { counts[5] += 1; }
+                        if check_native(invoker, ctx, NativeId::IsThisModelAPlane, key64) { counts[6] += 1; }
+                        if check_native(invoker, ctx, NativeId::IsThisModelABus, key64) { counts[7] += 1; }
+                        if category_match.is_none() && check_native(invoker, ctx, cat_id, key64) {
+                            category_match = Some(key64);
                         }
+                    } else if (key64 as u32) == hash32 {
+                        return Some(key64);
                     }
                 }
             }
+            if let Some((cat_name, _)) = target_category_native {
+                crate::append_log_line(&format!(
+                    "[vehicle] category scan cat={} matched={:?} total={} counts(car={},bike={},bicycle={},quad={},boat={},heli={},plane={},bus={})",
+                    cat_name,
+                    category_match.map(|h| format!("0x{h:016x}")),
+                    total_vehicles,
+                    counts[0], counts[1], counts[2], counts[3], counts[4], counts[5], counts[6], counts[7]
+                ));
+                return category_match;
+            }
             crate::append_log_line(&format!(
-                "[vehicle] table scan num_buckets={} req=0x{:08x} fallback={:?}",
+                "[vehicle] table scan num_buckets={} total_vehicles={} req=0x{:08x} fallback={:?}",
                 num_buckets,
+                total_vehicles,
                 hash32,
                 first_valid_vehicle.map(|h| format!("0x{h:016x}"))
             ));

@@ -810,6 +810,69 @@ pub enum AdminAction {
         #[serde(default)]
         destroy: bool,
     },
+    /// Spawn a weapon object directly on the ground at `position` (`WEAPON::_CREATE_WEAPON_OBJECT_ASYNC`).
+    SpawnGroundWeapon {
+        weapon_hash: u32,
+        position: Vec3,
+        #[serde(default)]
+        rotation: Vec3,
+        #[serde(default)]
+        probe_id: Option<String>,
+    },
+    /// Spawn an interactive world prop/ball/kit item at `position` (`OBJECT::CREATE_OBJECT` or `_CREATE_KIT_OBJECT_ASYNC`).
+    SpawnWorldObject {
+        model_hash: u64,
+        position: Vec3,
+        #[serde(default = "default_true")]
+        dynamic: bool,
+        #[serde(default)]
+        is_kit_item: bool,
+        #[serde(default)]
+        probe_id: Option<String>,
+    },
+    /// Spawn a lootable pickup at `position` (`OBJECT::CREATE_PICKUP`).
+    SpawnPickup {
+        pickup_hash: u32,
+        position: Vec3,
+        #[serde(default = "default_ammo")]
+        amount: i32,
+        #[serde(default)]
+        probe_id: Option<String>,
+    },
+    /// Mutate character stats / attributes / temperament (`PED::SET_PED_MAX_HEALTH`, `_FORCE_SET_PED_ARMOUR_ON_BODY_PART`, `CHANGE_PED_STAMINA`, `PLAYER::_SET_STORY_CHARACTER_TEMPERAMENT_VALUE`).
+    SetCharacterStats {
+        #[serde(default)]
+        max_health: Option<i32>,
+        #[serde(default)]
+        armour: Option<f32>,
+        #[serde(default)]
+        stamina_delta: Option<f32>,
+        #[serde(default)]
+        temperament: Option<f32>,
+        #[serde(default)]
+        character_hash: u32,
+        #[serde(default)]
+        probe_id: Option<String>,
+    },
+    /// Mutate Jason<->Lucia protagonist relationship and/or inter-character relationship groups (`PLAYER::_SET_RELATIONSHIP_VALUE`, `_SET_RELATIONSHIP_STATE`, `PERSCHAR::_SET_PERSCHAR_RELATIONSHIP_SCORE`, `PED::SET_RELATIONSHIP_BETWEEN_GROUPS`).
+    SetRelationship {
+        #[serde(default)]
+        level: Option<i32>,
+        #[serde(default)]
+        state: Option<i32>,
+        #[serde(default)]
+        perschar_hash: Option<u32>,
+        #[serde(default)]
+        perschar_score: Option<i32>,
+        #[serde(default)]
+        group_relationship: Option<i32>,
+        #[serde(default)]
+        group1_hash: Option<u32>,
+        #[serde(default)]
+        group2_hash: Option<u32>,
+        #[serde(default)]
+        probe_id: Option<String>,
+    },
 }
 
 fn default_ammo() -> i32 {

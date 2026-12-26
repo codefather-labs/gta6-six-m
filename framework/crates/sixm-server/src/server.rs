@@ -2934,7 +2934,21 @@ async fn handle_admin_spawn_vehicle<S: StoragePort + 'static>(
             );
         }
     };
-    let (matched_key, model_hash) =
+    let category_sentinel: Option<(&str, u32)> = match req.model.trim().to_ascii_lowercase().as_str()
+    {
+        "category:car" | "car" => Some(("category:car", 0xFFFF_0001)),
+        "category:bike" | "bike" | "motorcycle" => Some(("category:bike", 0xFFFF_0002)),
+        "category:bicycle" | "bicycle" => Some(("category:bicycle", 0xFFFF_0003)),
+        "category:quadbike" | "quadbike" | "atv" => Some(("category:quadbike", 0xFFFF_0004)),
+        "category:boat" | "boat" => Some(("category:boat", 0xFFFF_0005)),
+        "category:heli" | "heli" | "helicopter" => Some(("category:heli", 0xFFFF_0006)),
+        "category:plane" | "plane" | "airplane" => Some(("category:plane", 0xFFFF_0007)),
+        "category:bus" | "bus" => Some(("category:bus", 0xFFFF_0008)),
+        _ => None,
+    };
+    let (matched_key, model_hash) = if let Some((k, h)) = category_sentinel {
+        (k.to_string(), h)
+    } else {
         match state
             .catalog
             .validate_vehicle_spawn(&req.model, &mods, req.force_probe)
@@ -2951,7 +2965,8 @@ async fn handle_admin_spawn_vehicle<S: StoragePort + 'static>(
                     }),
                 );
             }
-        };
+        }
+    };
 
     // Default spawn position: 4.5m in front of target player if x/y/z omitted
     let (pos, heading) = if let (Some(x), Some(y), Some(z)) = (req.x, req.y, req.z) {
@@ -3000,6 +3015,9 @@ struct AdminSpawnPedRequest {
     /// Ped model hash hex (e.g. "0x1580ce30") — defaults to verified GTA VI male NPC `0x1580ce30`.
     #[serde(default)]
     model_hash: Option<String>,
+    /// Optional GTA VI animal species name (e.g. "alligator", "dog", "boar", "deer", "flamingo", "bear", "panther", "iguana", "raccoon", "shark", "horse").
+    #[serde(default)]
+    species: Option<String>,
     #[serde(default)]
     position: Option<Vec3>,
     #[serde(default)]
@@ -3012,14 +3030,34 @@ struct AdminSpawnPedRequest {
     probe_id: Option<String>,
 }
 
+fn resolve_animal_species_hash(species: &str) -> Option<u32> {
+    match species.trim().to_ascii_lowercase().as_str() {
+        "alligator" | "gator" => Some(0x9dc8_7641),
+        "dog" | "boxer" => Some(0xb2b0_77ee),
+        "boar" | "pig" => Some(0xe507_f4e3),
+        "deer" => Some(0xaf3d_12e5),
+        "flamingo" => Some(0xf5cc_e119),
+        "bear" => Some(0xadea_ea52),
+        "panther" | "cougar" => Some(0x584b_47da),
+        "iguana" => Some(0xb02d_e3cc),
+        "raccoon" => Some(0x6b2c_9adb),
+        "shark" => Some(0x4817_da06),
+        "horse" => Some(0xa8d7_dfa2),
+        "chicken" => Some(0xebe3_4dd9),
+        "frog" => Some(0xc2d5_b90a),
+        _ => parse_hex_u32(species),
+    }
+}
+
 async fn handle_admin_spawn_ped<S: StoragePort + 'static>(
     State(state): State<Arc<RpServerState<S>>>,
     Json(req): Json<AdminSpawnPedRequest>,
 ) -> (StatusCode, Json<AdminCommandResponse>) {
     let model_hash = req
-        .model_hash
+        .species
         .as_deref()
-        .and_then(parse_hex_u32)
+        .and_then(resolve_animal_species_hash)
+        .or_else(|| req.model_hash.as_deref().and_then(parse_hex_u32))
         .unwrap_or(0x1580_CE30);
     let weapon_hash = req.weapon_hash.as_deref().and_then(parse_hex_u32);
     let (pos, hdg) = if let Some(p) = req.position {
@@ -3056,6 +3094,373 @@ async fn handle_admin_spawn_ped<S: StoragePort + 'static>(
             probe_id: req.probe_id,
         },
         "spawn_ped",
+    )
+}
+
+#[derive(Debug, Deserialize)]
+struct AdminSpawnGroundWeaponRequest {
+    #[serde(default)]
+    session_id: Option<Uuid>,
+    /// Weapon spec hash hex or shorthand ("ak47", "carbine", "shotgun", "rpg", "mg", "bat", "crowbar", "knife", "speargun", "grenade_launcher").
+    weapon: String,
+    #[serde(default)]
+    x: Option<f32>,
+    #[serde(default)]
+    y: Option<f32>,
+    #[serde(default)]
+    z: Option<f32>,
+    #[serde(default)]
+    offset_forward: Option<f32>,
+    #[serde(default)]
+    probe_id: Option<String>,
+}
+
+fn resolve_ground_weapon_hash(w: &str) -> Option<u32> {
+    match w.trim().to_ascii_lowercase().as_str() {
+        "ak47" | "rifle" | "assault" => Some(0x5dd5_e66d),
+        "carbine" => Some(0x298d_4e30),
+        "battle_rifle" => Some(0xd20c_3144),
+        "bullpup" => Some(0x1cdd_313e),
+        "shotgun" | "pump" => Some(0xf238_661c),
+        "rpg" | "launcher" => Some(0x1fef_3cbd),
+        "homing" => Some(0x5ddf_8e20),
+        "mg" | "combatmg" => Some(0xd188_2243),
+        "gpmg" => Some(0xf2fb_85f4),
+        "gl" | "grenade_launcher" => Some(0x9a60_5b86),
+        "speargun" => Some(0x9c77_67fe),
+        "bat" => Some(0x29e4_8687),
+        "metal_bat" => Some(0xa856_495a),
+        "baton" => Some(0x3043_58ed),
+        "crowbar" => Some(0xd39b_acd9),
+        "knife" => Some(0x6b99_2eee),
+        _ => parse_hex_u32(w),
+    }
+}
+
+async fn handle_admin_spawn_ground_weapon<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminSpawnGroundWeaponRequest>,
+) -> (StatusCode, Json<AdminCommandResponse>) {
+    let Some(weapon_hash) = resolve_ground_weapon_hash(&req.weapon) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(AdminCommandResponse {
+                ok: false,
+                target_session_id: None,
+                action: "spawn_ground_weapon".into(),
+                message: format!("unknown weapon spec or hex hash: {}", req.weapon),
+            }),
+        );
+    };
+    let pos = if let (Some(x), Some(y), Some(z)) = (req.x, req.y, req.z) {
+        Vec3 { x, y, z }
+    } else {
+        let base = {
+            let sessions = state.sessions.read().unwrap();
+            req.session_id
+                .and_then(|sid| sessions.get(&sid))
+                .or_else(|| sessions.values().find(|s| s.telemetry.is_some()))
+                .or_else(|| sessions.values().next())
+                .map(|s| (s.transform.position, s.transform.heading))
+                .unwrap_or((state.config.default_spawn, state.config.default_spawn_heading))
+        };
+        let dist = req.offset_forward.unwrap_or(2.5);
+        Vec3 {
+            x: base.0.x - base.1.sin() * dist,
+            y: base.0.y + base.1.cos() * dist,
+            z: base.0.z + 0.15,
+        }
+    };
+    dispatch_admin_to_session(
+        &state,
+        req.session_id,
+        sixm_protocol::AdminAction::SpawnGroundWeapon {
+            weapon_hash,
+            position: pos,
+            rotation: Vec3 { x: 0.0, y: 0.0, z: 0.0 },
+            probe_id: req.probe_id,
+        },
+        &format!("spawn_ground_weapon:{}", req.weapon),
+    )
+}
+
+#[derive(Debug, Deserialize)]
+struct AdminSpawnObjectRequest {
+    #[serde(default)]
+    session_id: Option<Uuid>,
+    /// 64-bit/32-bit hex model/item hash or preset kit item ("crowbar", "parachute", "beer", "soda", "coffee", "scanner").
+    model: String,
+    #[serde(default)]
+    x: Option<f32>,
+    #[serde(default)]
+    y: Option<f32>,
+    #[serde(default)]
+    z: Option<f32>,
+    #[serde(default = "default_true_flag")]
+    dynamic: bool,
+    #[serde(default)]
+    is_kit_item: bool,
+    #[serde(default)]
+    probe_id: Option<String>,
+}
+
+fn parse_hex_u64(s: &str) -> Option<u64> {
+    let t = s.trim();
+    let hex = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")).unwrap_or(t);
+    u64::from_str_radix(hex, 16).ok()
+}
+
+async fn handle_admin_spawn_object<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminSpawnObjectRequest>,
+) -> (StatusCode, Json<AdminCommandResponse>) {
+    let (model_hash, is_kit) = match req.model.trim().to_ascii_lowercase().as_str() {
+        "crowbar" | "prybar" => (0x7f0a_f9fe_u64, true),
+        "parachute" => (0x0287_4ce7_u64, true),
+        "scanner" | "police_scanner" => (0xcbbc_1170_u64, true),
+        "screwdriver" => (0xc7b2_d735_u64, true),
+        "key_cloner" => (0x8071_8941_u64, true),
+        "slim_jim" => (0xb1a3_c751_u64, true),
+        "cutoff_tool" => (0x4585_125a_u64, true),
+        "snap_gun" => (0xee91_6660_u64, true),
+        "beer" | "patriot_beer" => (0x367d_e062_u64, true),
+        "coffee" => (0xeb2f_2d22_u64, true),
+        "soda" | "ecola" => (0x74d9_7430_u64, true),
+        "energy_drink" | "sprunk" => (0xf114_1769_u64, true),
+        "protein_shake" => (0x559c_7b9f_u64, true),
+        // Live CModelInfo dynamic prop sentinels (resolved against live IS_MODEL_VALID non-ped/non-vehicle props)
+        "prop" | "dynamic_prop" => (0xFFFF_0100_u64, false),
+        "ball" | "basketball" => (0xFFFF_0101_u64, false),
+        "crate" => (0xFFFF_0102_u64, false),
+        "barrel" => (0xFFFF_0103_u64, false),
+        _ => match parse_hex_u64(&req.model) {
+            Some(h) => (h, req.is_kit_item),
+            None => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(AdminCommandResponse {
+                        ok: false,
+                        target_session_id: None,
+                        action: "spawn_object".into(),
+                        message: format!("unknown object/kit preset or hex hash: {}", req.model),
+                    }),
+                );
+            }
+        },
+    };
+    let pos = if let (Some(x), Some(y), Some(z)) = (req.x, req.y, req.z) {
+        Vec3 { x, y, z }
+    } else {
+        let base = {
+            let sessions = state.sessions.read().unwrap();
+            req.session_id
+                .and_then(|sid| sessions.get(&sid))
+                .or_else(|| sessions.values().find(|s| s.telemetry.is_some()))
+                .or_else(|| sessions.values().next())
+                .map(|s| (s.transform.position, s.transform.heading))
+                .unwrap_or((state.config.default_spawn, state.config.default_spawn_heading))
+        };
+        Vec3 {
+            x: base.0.x - base.1.sin() * 2.5,
+            y: base.0.y + base.1.cos() * 2.5,
+            z: base.0.z + 0.3,
+        }
+    };
+    dispatch_admin_to_session(
+        &state,
+        req.session_id,
+        sixm_protocol::AdminAction::SpawnWorldObject {
+            model_hash,
+            position: pos,
+            dynamic: req.dynamic,
+            is_kit_item: is_kit,
+            probe_id: req.probe_id,
+        },
+        &format!("spawn_object:{}", req.model),
+    )
+}
+
+#[derive(Debug, Deserialize)]
+struct AdminSpawnPickupRequest {
+    #[serde(default)]
+    session_id: Option<Uuid>,
+    /// Pickup hash hex or shorthand ("health", "ammo_rifle", "ammo_pistol", "ammo_shotgun", "ammo_smg", "ammo_sniper", "ammo_mg", "generic").
+    pickup: String,
+    #[serde(default)]
+    x: Option<f32>,
+    #[serde(default)]
+    y: Option<f32>,
+    #[serde(default)]
+    z: Option<f32>,
+    #[serde(default = "default_ammo_val")]
+    amount: i32,
+    #[serde(default)]
+    probe_id: Option<String>,
+}
+
+async fn handle_admin_spawn_pickup<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminSpawnPickupRequest>,
+) -> (StatusCode, Json<AdminCommandResponse>) {
+    let pickup_hash = match req.pickup.trim().to_ascii_lowercase().as_str() {
+        "health" | "medkit" => Some(0x8f70_7c18),
+        "ammo_rifle" => Some(0xe4bd_2fc6),
+        "ammo_pistol" => Some(0x2079_6a82),
+        "ammo_shotgun" => Some(0x77f3_f2dd),
+        "ammo_smg" => Some(0x116f_c4e6),
+        "ammo_sniper" => Some(0xc02c_f125),
+        "ammo_mg" => Some(0xde58_e0b3),
+        "money" | "cash" => Some(0xfe18_f3af),
+        "grenade" => Some(0x5e06_83a1),
+        "molotov" => Some(0x2dd3_0479),
+        "generic" => Some(0x4c61_8288),
+        _ => parse_hex_u32(&req.pickup),
+    };
+    let Some(pickup_hash) = pickup_hash else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(AdminCommandResponse {
+                ok: false,
+                target_session_id: None,
+                action: "spawn_pickup".into(),
+                message: format!("unknown pickup type or hex hash: {}", req.pickup),
+            }),
+        );
+    };
+    let pos = if let (Some(x), Some(y), Some(z)) = (req.x, req.y, req.z) {
+        Vec3 { x, y, z }
+    } else {
+        let base = {
+            let sessions = state.sessions.read().unwrap();
+            req.session_id
+                .and_then(|sid| sessions.get(&sid))
+                .or_else(|| sessions.values().find(|s| s.telemetry.is_some()))
+                .or_else(|| sessions.values().next())
+                .map(|s| (s.transform.position, s.transform.heading))
+                .unwrap_or((state.config.default_spawn, state.config.default_spawn_heading))
+        };
+        Vec3 {
+            x: base.0.x - base.1.sin() * 2.5,
+            y: base.0.y + base.1.cos() * 2.5,
+            z: base.0.z + 0.3,
+        }
+    };
+    dispatch_admin_to_session(
+        &state,
+        req.session_id,
+        sixm_protocol::AdminAction::SpawnPickup {
+            pickup_hash,
+            position: pos,
+            amount: req.amount,
+            probe_id: req.probe_id,
+        },
+        &format!("spawn_pickup:{}", req.pickup),
+    )
+}
+
+#[derive(Debug, Deserialize)]
+struct AdminCharacterStatsRequest {
+    #[serde(default)]
+    session_id: Option<Uuid>,
+    #[serde(default)]
+    character: Option<String>,
+    #[serde(default)]
+    max_health: Option<i32>,
+    #[serde(default)]
+    armour: Option<f32>,
+    #[serde(default)]
+    stamina_delta: Option<f32>,
+    #[serde(default)]
+    temperament: Option<f32>,
+    #[serde(default)]
+    probe_id: Option<String>,
+}
+
+async fn handle_admin_character_stats<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminCharacterStatsRequest>,
+) -> (StatusCode, Json<AdminCommandResponse>) {
+    let character_hash = match req
+        .character
+        .as_deref()
+        .unwrap_or("jason")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "jason" | "jason_duval" => 0x1580_CE30,
+        "lucia" | "lucia_caminos" => 0x0B02_9D4D,
+        other => parse_hex_u32(other).unwrap_or(0x1580_CE30),
+    };
+    dispatch_admin_to_session(
+        &state,
+        req.session_id,
+        sixm_protocol::AdminAction::SetCharacterStats {
+            max_health: req.max_health,
+            armour: req.armour,
+            stamina_delta: req.stamina_delta,
+            temperament: req.temperament,
+            character_hash,
+            probe_id: req.probe_id,
+        },
+        "character_stats",
+    )
+}
+
+#[derive(Debug, Deserialize)]
+struct AdminRelationshipRequest {
+    #[serde(default)]
+    session_id: Option<Uuid>,
+    /// Protagonist Jason<->Lucia relationship level (e.g. 0..100).
+    #[serde(default)]
+    level: Option<i32>,
+    /// Protagonist relationship state enum integer.
+    #[serde(default)]
+    state: Option<i32>,
+    /// Optional persistent character name ("lucia", "jason", "brian", "cal") or hex hash.
+    #[serde(default)]
+    perschar: Option<String>,
+    /// Relationship score for `perschar`.
+    #[serde(default)]
+    perschar_score: Option<i32>,
+    /// Ped relationship group value (0=Companion, 1=Respect, 2=Like, 3=Neutral, 4=Dislike, 5=Hate).
+    #[serde(default)]
+    group_relationship: Option<i32>,
+    #[serde(default)]
+    group1: Option<String>,
+    #[serde(default)]
+    group2: Option<String>,
+    #[serde(default)]
+    probe_id: Option<String>,
+}
+
+async fn handle_admin_relationship<S: StoragePort + 'static>(
+    State(state): State<Arc<RpServerState<S>>>,
+    Json(req): Json<AdminRelationshipRequest>,
+) -> (StatusCode, Json<AdminCommandResponse>) {
+    let perschar_hash = req.perschar.as_deref().and_then(|s| {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "jason" | "jason_duval" => Some(0x1580_CE30),
+            "lucia" | "lucia_caminos" => Some(0x0B02_9D4D),
+            other => parse_hex_u32(other),
+        }
+    });
+    let group1_hash = req.group1.as_deref().and_then(parse_hex_u32);
+    let group2_hash = req.group2.as_deref().and_then(parse_hex_u32);
+    dispatch_admin_to_session(
+        &state,
+        req.session_id,
+        sixm_protocol::AdminAction::SetRelationship {
+            level: req.level,
+            state: req.state,
+            perschar_hash,
+            perschar_score: req.perschar_score,
+            group_relationship: req.group_relationship,
+            group1_hash,
+            group2_hash,
+            probe_id: req.probe_id,
+        },
+        "relationship",
     )
 }
 
@@ -3874,12 +4279,17 @@ pub fn build_router<S: StoragePort + 'static>(state: Arc<RpServerState<S>>) -> R
         .route("/api/admin/money", post(handle_admin_money::<S>))
         .route("/api/admin/spawn-vehicle", post(handle_admin_spawn_vehicle::<S>))
         .route("/api/admin/spawn-ped", post(handle_admin_spawn_ped::<S>))
+        .route("/api/admin/spawn-ground-weapon", post(handle_admin_spawn_ground_weapon::<S>))
+        .route("/api/admin/spawn-object", post(handle_admin_spawn_object::<S>))
+        .route("/api/admin/spawn-pickup", post(handle_admin_spawn_pickup::<S>))
         .route("/api/admin/delete-vehicle", post(handle_admin_delete_vehicle::<S>))
         .route("/api/admin/give-weapon", post(handle_admin_give_weapon::<S>))
         .route("/api/admin/equip-apparel", post(handle_admin_equip_apparel::<S>))
         .route("/api/admin/assign-business", post(handle_admin_assign_business::<S>))
         .route("/api/admin/assign-property", post(handle_admin_assign_property::<S>))
         .route("/api/admin/assign-vehicle", post(handle_admin_assign_vehicle::<S>))
+        .route("/api/admin/character-stats", post(handle_admin_character_stats::<S>))
+        .route("/api/admin/relationship", post(handle_admin_relationship::<S>))
         .route("/api/admin/probe/record", post(handle_admin_probe_record::<S>))
         .route("/api/admin/missions/suppress", post(handle_admin_missions_suppress::<S>))
         .route("/api/admin/scripts/list", post(handle_admin_scripts_list::<S>))
