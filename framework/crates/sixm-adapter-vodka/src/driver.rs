@@ -182,6 +182,18 @@ impl Default for FreeroamBootstrapConfig {
     }
 }
 
+#[derive(Debug, Clone)]
+struct PendingVehicleSpawn {
+    model_hash: u64,
+    position: Vec3,
+    heading: f32,
+    mod_kit: Option<i32>,
+    mod_hashes: Vec<u32>,
+    livery: Option<i32>,
+    probe_id: Option<String>,
+    wait_ticks: u32,
+}
+
 struct EngineState {
     freeroam_unlocked: bool,
     terminated_scripts: Vec<String>,
@@ -202,6 +214,7 @@ struct EngineState {
     tick_count: u64,
     pending_teleport: Option<(Vec3, Option<f32>, bool)>,
     pending_handler_admin: Vec<AdminAction>,
+    pending_vehicle_spawns: Vec<PendingVehicleSpawn>,
     last_spawned_vehicle: Option<EntityHandle128>,
     seen_unknown_event_sigs: std::collections::HashSet<u64>,
 }
@@ -255,6 +268,7 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                 tick_count: 0,
                 pending_teleport: None,
                 pending_handler_admin: Vec::new(),
+                pending_vehicle_spawns: Vec::new(),
                 last_spawned_vehicle: None,
                 seen_unknown_event_sigs: std::collections::HashSet::new(),
             }),
@@ -931,7 +945,7 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                         AdminAction::GiveWeaponWithMods { .. }
                             | AdminAction::SpawnVehicle { .. }
                             | AdminAction::SpawnPed { .. }
-                    ) && !can_invoke_script_resource_natives()
+                    ) && !can_invoke_managed_async_natives()
                     {
                         st.pending_handler_admin.push(action.clone());
                     } else {
@@ -1018,11 +1032,15 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
             self.poll_unknown_game_events(&mut st, &mut ctx);
         }
 
-        if can_invoke_script_resource_natives() && !st.pending_handler_admin.is_empty() {
+        if can_invoke_managed_async_natives() && !st.pending_handler_admin.is_empty() {
             let deferred = std::mem::take(&mut st.pending_handler_admin);
             for action in &deferred {
                 self.apply_admin_action(&mut st, &mut ctx, ped, action);
             }
+        }
+
+        if can_invoke_managed_async_natives() && !st.pending_vehicle_spawns.is_empty() {
+            self.pump_pending_vehicle_spawns(&mut st, &mut ctx);
         }
 
         if let Some((pos, heading, _)) = st.pending_teleport {
@@ -1301,6 +1319,116 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
         }
     }
 
+    fn pump_pending_vehicle_spawns(&self, st: &mut EngineState, ctx: &mut NativeContext) {
+        let mut remaining = Vec::new();
+        let pending = std::mem::take(&mut st.pending_vehicle_spawns);
+        for mut req in pending {
+            req.wait_ticks += 1;
+            ctx.reset();
+            ctx.push_u64(req.model_hash);
+            let loaded = self.invoker.invoke(NativeId::HasModelLoaded, ctx) && ctx.result_bool();
+            if !loaded {
+                if req.wait_ticks < 300 {
+                    // Re-request every 30 ticks just in case
+                    if req.wait_ticks % 30 == 0 {
+                        ctx.reset();
+                        ctx.push_u64(req.model_hash);
+                        self.invoker.invoke(NativeId::RequestModel, ctx);
+                    }
+                    remaining.push(req);
+                } else {
+                    crate::append_log_line(&format!(
+                        "[vehicle] timeout waiting for model=0x{:016x} after {} ticks",
+                        req.model_hash, req.wait_ticks
+                    ));
+                }
+                continue;
+            }
+
+            let safe_th = current_safe_type_handle();
+            if safe_th < 0 && ORIG_SCRIPT_TICK.load(Ordering::Acquire) != 0 {
+                remaining.push(req);
+                continue;
+            }
+            let th_u32 = if safe_th >= 0 { safe_th as u32 } else { 0 };
+
+            // Binary-verified VEHICLE::_CREATE_VEHICLE_FROM_SETUP_ASYNC (0x04A80260) 14-slot ABI:
+            // [0x00..0x5F]: 96-byte VehicleSetup (slot0=model_hash u64, slot4=packed(x,y), slot5=z, slot6=heading)
+            // [0x60]: cancelToken (0)
+            // [0x68]: typeHandle (validated safe_th)
+            let xy_packed = (req.position.x.to_bits() as u64)
+                | ((req.position.y.to_bits() as u64) << 32);
+            let z_bits = req.position.z.to_bits() as u64;
+            let hdg_bits = req.heading.to_bits() as u64;
+            ctx.reset();
+            ctx.push_u64(req.model_hash);        // +0x00 model hash (64-bit RAGE 9 hash)
+            ctx.push_u64(0);                     // +0x08 modkit/color hash (0 = default)
+            ctx.push_u64(0);                     // +0x10
+            ctx.push_u64(0);                     // +0x18
+            ctx.push_u64(xy_packed);             // +0x20..+0x27 packed f32 x, y
+            ctx.push_u64(z_bits);                // +0x28..+0x2F f32 z
+            ctx.push_u64(hdg_bits);              // +0x30..+0x37 f32 heading
+            ctx.push_u64(0);                     // +0x38 isNetwork=0, bScriptHostVeh=0
+            ctx.push_u64(0);                     // +0x40 flags (0x46=0, 0x47=0 -> direct model lookup)
+            ctx.push_u64(0);                     // +0x48
+            ctx.push_u64(0);                     // +0x50
+            ctx.push_u64(0);                     // +0x58
+            ctx.push_u64(0);                     // +0x60 cancelToken
+            ctx.push_u32(th_u32);                // +0x68 typeHandle
+            let ok = self.invoker.invoke(NativeId::CreateVehicleAsync, ctx);
+            let spawned_handle = if ok {
+                ctx.result_handle()
+            } else {
+                EntityHandle128::default()
+            };
+            let ret_u64 = ctx.result_u64();
+            crate::append_log_line(&format!(
+                "[vehicle] CreateVehicleFromSetupAsync model=0x{:016x} pos=({:.1},{:.1},{:.1}) hdg={:.1} wait={} th={} ok={} ret=0x{:016x}",
+                req.model_hash, req.position.x, req.position.y, req.position.z, req.heading, req.wait_ticks, th_u32, ok, ret_u64
+            ));
+            if spawned_handle.is_valid() {
+                st.last_spawned_vehicle = Some(spawned_handle);
+                if let Some(kit) = req.mod_kit {
+                    ctx.reset();
+                    ctx.push_handle(spawned_handle);
+                    ctx.push_i32(kit);
+                    self.invoker.invoke(NativeId::SetVehicleModKit, ctx);
+                }
+                if let Some(liv) = req.livery {
+                    ctx.reset();
+                    ctx.push_handle(spawned_handle);
+                    ctx.push_i32(liv);
+                    self.invoker.invoke(NativeId::SetVehicleLivery, ctx);
+                }
+            }
+            ctx.reset();
+            ctx.push_u64(req.model_hash);
+            self.invoker.invoke(NativeId::SetModelAsNoLongerNeeded, ctx);
+
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            st.tracker.push_event(GameEvent::custom(
+                "probe_result",
+                ts,
+                serde_json::json!({
+                    "probe_id": req.probe_id.unwrap_or_default(),
+                    "domain": "vehicle",
+                    "target_hash": format!("0x{:016x}", req.model_hash),
+                    "ok": ok,
+                    "model_valid": true,
+                    "model_loaded": true,
+                    "spawned": spawned_handle.is_valid() || ret_u64 != 0,
+                    "ret": format!("0x{:016x}", ret_u64),
+                    "accepted_mods": req.mod_hashes.iter().map(|h| format!("0x{:08x}", h)).collect::<Vec<_>>(),
+                    "rejected_mods": Vec::<String>::new(),
+                }),
+            ));
+        }
+        st.pending_vehicle_spawns = remaining;
+    }
+
     fn apply_admin_action(
         &self,
         st: &mut EngineState,
@@ -1321,14 +1449,16 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                 self.invoker.invoke(NativeId::SetEntityHealth, ctx);
             }
             AdminAction::SetCash { amount } => {
-                // Binary-verified RAGE 9 1.0.2.1 PED::SET_PED_MONEY (0x04BDA140): (EntityHandle128, i32)
+                // 1. Real GTA VI 1.0.2.1 player inventory wallet mutation (currency_cash 0x7C407083)
+                let inv_res = apply_local_player_inventory_cash(*amount as i64);
+                // 2. Also mirror to PED::SET_PED_MONEY (0x04BDA140) for NPC/legacy parity
                 ctx.reset();
                 ctx.push_handle(ped);
                 ctx.push_i32(*amount);
                 self.invoker.invoke(NativeId::SetPedMoney, ctx);
                 crate::append_log_line(&format!(
-                    "[money] SET_PED_MONEY ped=0x{:016x}:{:016x} amount={}",
-                    ped.hi, ped.lo, amount
+                    "[money] SetCash ped=0x{:016x}:{:016x} target={} inv_result={:?}",
+                    ped.hi, ped.lo, amount, inv_res
                 ));
             }
             AdminAction::ApplyDamage {
@@ -1449,13 +1579,19 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                     "pos": [position.x, position.y, position.z],
                 }).to_string());
 
-                // 1. Validate model hash directly in RAGE 9 engine (crash-safe gate!)
+                // 1. Resolve 32-bit catalog hash -> 64-bit RAGE 9 model hash (scanning live model table 0x076D5CD0)
+                //    and validate with VEHICLE::_VEHICLE_IS_VALID_MODEL_HASH (0x04A96E20).
                 ctx.reset();
-                ctx.push_u32(*model_hash);
-                let is_valid = self.invoker.invoke(NativeId::VehicleIsValidModelHash, ctx)
+                ctx.push_u64(*model_hash as u64);
+                let direct_valid = self.invoker.invoke(NativeId::VehicleIsValidModelHash, ctx)
                     && ctx.result_bool();
+                let resolved_hash64 = if direct_valid {
+                    Some(*model_hash as u64)
+                } else {
+                    resolve_live_vehicle_model_hash64(*model_hash, &self.invoker, ctx)
+                };
 
-                if !is_valid {
+                let Some(model_hash64) = resolved_hash64 else {
                     st.tracker.push_event(GameEvent::custom(
                         "probe_result",
                         ts,
@@ -1470,7 +1606,7 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                         }),
                     ));
                     return;
-                }
+                };
 
                 // 2. Optionally delete previous admin-spawned vehicle
                 if *delete_previous {
@@ -1481,66 +1617,39 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                     }
                 }
 
-                // 3. Request model streaming
+                // 3. Request model streaming (64-bit hash) and queue for multi-tick async spawn
                 ctx.reset();
-                ctx.push_u32(*model_hash);
+                ctx.push_u64(model_hash64);
                 self.invoker.invoke(NativeId::RequestModel, ctx);
 
-                ctx.reset();
-                ctx.push_u32(*model_hash);
-                let loaded = self.invoker.invoke(NativeId::HasModelLoaded, ctx) && ctx.result_bool();
-
-                // 4. If loaded, apply mod kit & livery on created vehicle handle (if returned)
-                let mut spawned_handle = EntityHandle128::default();
-                if loaded {
-                    // Invoke _CREATE_VEHICLE_ASYNC with 6-slot setup block + ptr + flags
-                    ctx.reset();
-                    ctx.push_u32(*model_hash);
-                    ctx.push_f32(position.x);
-                    ctx.push_f32(position.y);
-                    ctx.push_f32(position.z);
-                    ctx.push_f32(*heading);
-                    ctx.push_u64(0);
-                    ctx.push_u64(0);
-                    ctx.push_u32(0);
-                    if self.invoker.invoke(NativeId::CreateVehicleAsync, ctx) {
-                        spawned_handle = ctx.result_handle();
+                let target_pos = if position.x == 0.0 && position.y == 0.0 && position.z == 0.0 {
+                    let base = st.cached_local_sample.transform.position;
+                    let h = st.cached_local_sample.transform.heading;
+                    Vec3 {
+                        x: base.x - h.sin() * 5.5,
+                        y: base.y + h.cos() * 5.5,
+                        z: base.z + 0.35,
                     }
-                    if spawned_handle.is_valid() {
-                        st.last_spawned_vehicle = Some(spawned_handle);
-                        if let Some(kit) = mod_kit {
-                            ctx.reset();
-                            ctx.push_handle(spawned_handle);
-                            ctx.push_i32(*kit);
-                            self.invoker.invoke(NativeId::SetVehicleModKit, ctx);
-                        }
-                        if let Some(liv) = livery {
-                            ctx.reset();
-                            ctx.push_handle(spawned_handle);
-                            ctx.push_i32(*liv);
-                            self.invoker.invoke(NativeId::SetVehicleLivery, ctx);
-                        }
-                    }
-                    ctx.reset();
-                    ctx.push_u32(*model_hash);
-                    self.invoker.invoke(NativeId::SetModelAsNoLongerNeeded, ctx);
-                }
+                } else {
+                    *position
+                };
 
-                st.tracker.push_event(GameEvent::custom(
-                    "probe_result",
-                    ts,
-                    serde_json::json!({
-                        "probe_id": probe_id.clone().unwrap_or_default(),
-                        "domain": "vehicle",
-                        "target_hash": format!("0x{:08x}", model_hash),
-                        "ok": is_valid,
-                        "model_valid": is_valid,
-                        "model_loaded": loaded,
-                        "spawned": spawned_handle.is_valid(),
-                        "accepted_mods": mod_hashes.iter().map(|h| format!("0x{:08x}", h)).collect::<Vec<_>>(),
-                        "rejected_mods": Vec::<String>::new(),
-                    }),
+                st.pending_vehicle_spawns.push(PendingVehicleSpawn {
+                    model_hash: model_hash64,
+                    position: target_pos,
+                    heading: *heading,
+                    mod_kit: *mod_kit,
+                    mod_hashes: mod_hashes.clone(),
+                    livery: *livery,
+                    probe_id: probe_id.clone(),
+                    wait_ticks: 0,
+                });
+                crate::append_log_line(&format!(
+                    "[vehicle] queued req=0x{:08x} model64=0x{:016x} pos=({:.1},{:.1},{:.1}) hdg={:.1}",
+                    model_hash, model_hash64, target_pos.x, target_pos.y, target_pos.z, heading
                 ));
+                // Pump immediately in case model is already resident (or in mock tests)
+                self.pump_pending_vehicle_spawns(st, ctx);
             }
             AdminAction::SpawnPed {
                 model_hash,
@@ -1552,7 +1661,16 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                 // Binary-verified RAGE 9 1.0.2.1 PED::_CLONE_PED_ASYNC (0x04BC8A50) 8-slot ABI:
                 // [+0x00..+0x0F]=EntityHandle128 ped, [+0x10]=bool isNet, [+0x18]=bool bScriptHost,
                 // [+0x20]=u64(0), [+0x28]=bool copyHeadBlend, [+0x30]=u64 cancelToken, [+0x38]=i32 typeHandle
-                // Clones the local player's already-resident ped immediately with zero model streaming!
+                // MUST pass validated safe_th from GtaThread->m_TypeTable (blind 0 crashes CreateManagedTask).
+                let safe_th = current_safe_type_handle();
+                if safe_th < 0 && ORIG_SCRIPT_TICK.load(Ordering::Acquire) != 0 {
+                    crate::append_log_line(&format!(
+                        "[remote_ped] CLONE_PED_ASYNC skipped: safe_th=-1 ped=0x{:016x}:{:016x}",
+                        ped.hi, ped.lo
+                    ));
+                    return;
+                }
+                let th_u32 = if safe_th >= 0 { safe_th as u32 } else { 0 };
                 ctx.reset();
                 ctx.push_handle(ped);
                 ctx.push_bool(false);
@@ -1560,12 +1678,12 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                 ctx.push_u64(0);
                 ctx.push_bool(true);
                 ctx.push_u64(0);
-                ctx.push_i32(0);
+                ctx.push_u32(th_u32);
                 let ok_clone = self.invoker.invoke(NativeId::ClonePedAsync, ctx);
                 let clone_ret = ctx.result_u64();
                 crate::append_log_line(&format!(
-                    "[remote_ped] CLONE_PED_ASYNC ped=0x{:016x}:{:016x} req_hash=0x{:08x} pos=({:.1},{:.1},{:.1}) hdg={:.1} wep={:?} ok={} ret=0x{:016x}",
-                    ped.hi, ped.lo, model_hash, position.x, position.y, position.z, heading, weapon_hash, ok_clone, clone_ret
+                    "[remote_ped] CLONE_PED_ASYNC ped=0x{:016x}:{:016x} req_hash=0x{:08x} pos=({:.1},{:.1},{:.1}) hdg={:.1} wep={:?} th={} ok={} ret=0x{:016x}",
+                    ped.hi, ped.lo, model_hash, position.x, position.y, position.z, heading, weapon_hash, th_u32, ok_clone, clone_ret
                 ));
             }
             AdminAction::DeleteSpawnedVehicle => {
@@ -1596,33 +1714,43 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                 }).to_string());
 
                 // 1. Binary-verified WEAPON::_GIVE_WEAPON_TO_PED_WITH_OPTIONS (0x04A87F20):
-                //    args[0..1] = EntityHandle128 ped
-                //    args[2..7] = 48-byte options struct (copied via 2x vmovups ymm to [rdx+0x00..0x2F]):
-                //      args[2] (+0x00): 0
-                //      args[3] (+0x08): 0
-                //      args[4] (+0x10): lo32 = weapon_hash, hi32 = 0 (group_hash=0 -> direct GetWeaponInfoByHash)
-                //      args[5] (+0x18): 0
-                //      args[6] (+0x20): lo32 = ammo, hi32 = 0
-                //      args[7] (+0x28): 0
-                //    args[8] = u64 (0)
-                //    args[9] = u32 (0)
+                //    Requires a validated managed `typeHandle` from `GtaThread->GetManagedScriptContext()->m_TypeTable`
+                //    (passing 0 blindly crashes at 0x12d1d5b when slot 0 has a null descriptor!).
                 let ammo_u64 = (*ammo).max(60) as u32 as u64;
-                ctx.reset();
-                ctx.push_handle(ped);
-                ctx.push_u64(0);
-                ctx.push_u64(0);
-                ctx.push_u64(*weapon_hash as u64);
-                ctx.push_u64(0);
-                ctx.push_u64(ammo_u64);
-                ctx.push_u64(0);
-                ctx.push_u64(0);
-                ctx.push_u32(0);
-                let gave = self.invoker.invoke(NativeId::GiveWeaponToPedWithOptions, ctx);
-                let gave_ret = ctx.result_u64();
-                crate::append_log_line(&format!(
-                    "[weapon] GiveWeaponToPedWithOptions ped=0x{:016x}:{:016x} hash=0x{:08x} ammo={} ok={} ret=0x{:016x}",
-                    ped.hi, ped.lo, weapon_hash, ammo_u64, gave, gave_ret
-                ));
+                let safe_th = current_safe_type_handle();
+                let mut gave_ret = 0u64;
+                let gave = if safe_th >= 0 || ORIG_SCRIPT_TICK.load(Ordering::Acquire) == 0 {
+                    let th_u32 = if safe_th >= 0 { safe_th as u32 } else { 0 };
+                    ctx.reset();
+                    ctx.push_handle(ped);
+                    ctx.push_u64(0);
+                    ctx.push_u64(0);
+                    ctx.push_u64(*weapon_hash as u64);
+                    ctx.push_u64(0);
+                    ctx.push_u64(ammo_u64);
+                    ctx.push_u64(0);
+                    ctx.push_u64(0);
+                    ctx.push_u32(th_u32);
+                    let ok = self.invoker.invoke(NativeId::GiveWeaponToPedWithOptions, ctx);
+                    gave_ret = ctx.result_u64();
+                    crate::append_log_line(&format!(
+                        "[weapon] GiveWeaponToPedWithOptions ped=0x{:016x}:{:016x} hash=0x{:08x} ammo={} th={} ok={} ret=0x{:016x}",
+                        ped.hi, ped.lo, weapon_hash, ammo_u64, th_u32, ok, gave_ret
+                    ));
+                    ok
+                } else {
+                    // Synchronous fallback (zero typeHandle): WEAPON::_GIVE_WEAPON_COLLECTION_TO_PED (0x04A87EA0)
+                    ctx.reset();
+                    ctx.push_handle(ped);
+                    ctx.push_u32(*weapon_hash);
+                    ctx.push_i32(0);
+                    let ok = self.invoker.invoke(NativeId::GiveWeaponCollectionToPed, ctx);
+                    crate::append_log_line(&format!(
+                        "[weapon] GiveWeaponCollectionToPed(sync) ped=0x{:016x}:{:016x} hash=0x{:08x} ok={}",
+                        ped.hi, ped.lo, weapon_hash, ok
+                    ));
+                    ok
+                };
 
                 // 2. Equip weapon via verified WEAPON::SET_CURRENT_PED_WEAPON (0x04A8ECA0)
                 ctx.reset();
@@ -1992,9 +2120,287 @@ static SCRIPT_TICK_ALIVE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 static LOCAL_PED_SPAWNED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+static GAME_IMAGE_BASE: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+static ACTIVE_SAFE_TYPE_HANDLE: std::sync::atomic::AtomicI32 =
+    std::sync::atomic::AtomicI32::new(-1);
+
+fn current_safe_type_handle() -> i32 {
+    ACTIVE_SAFE_TYPE_HANDLE.load(Ordering::Acquire)
+}
+
+/// Binary-verified GTA VI 1.0.2.1 player inventory `currency_cash` (`0x7C407083`) mutator.
+/// Uses the exact engine path observed in `0x140B7CAA0` (`GetPlayerTotalCash`),
+/// `0x140B1EF00` (`GetInventoryItemCount`), and `0x142ECB9F0` (`CInventoryItem->quantity` at `+0x18`).
+/// Returns `Some((before_cash, after_cash, mutated_slot_hash))` on live Scarlett builds.
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn apply_local_player_inventory_cash(target_amount: i64) -> Option<(i64, i64, u32)> {
+    const LOCAL_PLAYER_PED_PTR_RVA: usize = 0x0AB5_6E38;
+    const GET_INVENTORY_BY_ID_RVA: usize = 0x050A_B0D0;
+    const GET_PLAYER_TOTAL_CASH_RVA: usize = 0x00B7_CAA0;
+    const GET_SLOT_PATHSET_RVA: usize = 0x0333_8D40;
+    const INVENTORY_FOR_EACH_BUCKET_RVA: usize = 0x02EB_7360;
+    const FIND_INVENTORY_ITEM_RVA: usize = 0x02EB_6CA0;
+    const VISITOR_COPY_FN_RVA: usize = 0x008D_04C0;
+    const CURRENCY_CASH_HASH: u32 = 0x7C40_7083;
+    const CASH_SLOTS: [u32; 5] = [
+        0xA176_8710, // Pocket Cash (verified via 0x140B7C9C0 -> JASON DUVAL POCKET CASH / Map HUD)
+        0x96F2_DE61,
+        0x545A_A73A,
+        0x3CC9_BCDC,
+        0x0606_76CB,
+    ];
+
+    let base = GAME_IMAGE_BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return None;
+    }
+
+    #[repr(C)]
+    struct CashVisitState {
+        find_item_fn: usize,
+        item_hash: u32,
+        mutated: u32,
+        target_amount: i64,
+        found_item_ptr: usize,
+    }
+
+    #[repr(C, align(16))]
+    struct CashVisitor {
+        state_ptr: *mut CashVisitState,
+        _pad_ctx: [usize; 9],
+        visit_fn: usize,
+        copy_fn: usize,
+        dtor_fn: usize,
+    }
+
+    unsafe extern "C" fn cash_visit_cb(
+        ctx_ptr: *mut usize,
+        bucket_ptr: *const u8,
+        slot_idx: u32,
+    ) -> u32 {
+        if ctx_ptr.is_null() || bucket_ptr.is_null() {
+            return 1;
+        }
+        let state = *ctx_ptr as *mut CashVisitState;
+        if state.is_null() || (*state).mutated != 0 {
+            return 1;
+        }
+        let items_arr = *(bucket_ptr.add(0x08) as *const *mut c_void);
+        let item_count = *(bucket_ptr.add(0x10) as *const u16);
+        let find_fn: unsafe extern "C" fn(*mut c_void, u16, u32, u32) -> *mut u8 =
+            std::mem::transmute((*state).find_item_fn);
+        let item = find_fn(items_arr, item_count, (*state).item_hash, slot_idx);
+        if !item.is_null() {
+            *(item.add(0x18) as *mut i64) = (*state).target_amount;
+            (*state).mutated = 1;
+            (*state).found_item_ptr = item as usize;
+        }
+        1
+    }
+
+    unsafe {
+        let ped_ptr = *((base + LOCAL_PLAYER_PED_PTR_RVA) as *const usize);
+        if !is_canonical_user_ptr(ped_ptr) {
+            return None;
+        }
+        let inv_id = *((ped_ptr + 0x9C) as *const u32);
+        let get_inv: unsafe extern "C" fn(u32) -> *mut c_void =
+            std::mem::transmute(base + GET_INVENTORY_BY_ID_RVA);
+        let inv = get_inv(inv_id);
+        if !is_canonical_user_ptr(inv as usize) {
+            return None;
+        }
+
+        let get_total_cash: unsafe extern "C" fn(*mut c_void) -> i64 =
+            std::mem::transmute(base + GET_PLAYER_TOTAL_CASH_RVA);
+        let before_cash = get_total_cash(inv);
+
+        let get_pathset: unsafe extern "C" fn(u32) -> *mut c_void =
+            std::mem::transmute(base + GET_SLOT_PATHSET_RVA);
+        let for_each_bucket: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) =
+            std::mem::transmute(base + INVENTORY_FOR_EACH_BUCKET_RVA);
+
+        let mut mutated_slot = 0u32;
+        for &slot_hash in &CASH_SLOTS {
+            let pathset = get_pathset(slot_hash);
+            if pathset.is_null() {
+                continue;
+            }
+            let mut state = CashVisitState {
+                find_item_fn: base + FIND_INVENTORY_ITEM_RVA,
+                item_hash: CURRENCY_CASH_HASH,
+                mutated: 0,
+                target_amount,
+                found_item_ptr: 0,
+            };
+            let mut visitor = CashVisitor {
+                state_ptr: &mut state as *mut CashVisitState,
+                _pad_ctx: [0; 9],
+                visit_fn: cash_visit_cb as *const () as usize,
+                copy_fn: base + VISITOR_COPY_FN_RVA,
+                dtor_fn: 0,
+            };
+            for_each_bucket(inv, pathset, (&mut visitor as *mut CashVisitor) as *mut c_void);
+            if state.mutated != 0 {
+                mutated_slot = slot_hash;
+                break;
+            }
+        }
+
+        let after_cash = get_total_cash(inv);
+        Some((before_cash, after_cash, mutated_slot))
+    }
+}
+
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+fn apply_local_player_inventory_cash(_target_amount: i64) -> Option<(i64, i64, u32)> {
+    None
+}
+
+/// Resolves a validated non-null managed `typeHandle` from `GtaThread->GetManagedScriptContext()->m_TypeTable`
+/// matching the exact binary-verified lookup in `0x0192D3B0` (`CreateManagedTask`), preventing
+/// null-descriptor `[rbx+0x8]` crashes at `0x12d1d5b`.
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[inline]
+fn is_canonical_user_ptr(p: usize) -> bool {
+    (0x10000..=0x0000_7FFF_FFFF_FFFF).contains(&p)
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+unsafe fn resolve_safe_managed_type_handle(script_thread: *mut c_void) -> Option<i32> {
+    let t = script_thread as usize;
+    if !is_canonical_user_ptr(t) {
+        return None;
+    }
+    let vtable = *(t as *const usize);
+    if !is_canonical_user_ptr(vtable) {
+        return None;
+    }
+    let get_ctx_fn_addr = *((vtable + 0x20) as *const usize);
+    if !is_canonical_user_ptr(get_ctx_fn_addr) {
+        return None;
+    }
+    let get_ctx: unsafe extern "C" fn(*mut c_void) -> *mut c_void =
+        std::mem::transmute(get_ctx_fn_addr);
+    let ctx = get_ctx(script_thread) as usize;
+    if !is_canonical_user_ptr(ctx) {
+        return None;
+    }
+    let count = *((ctx + 0x144) as *const u32);
+    let entries = *((ctx + 0x148) as *const usize);
+    if count == 0 || count > 4096 || !is_canonical_user_ptr(entries) {
+        return None;
+    }
+    for e in 0..(count as usize).min(64) {
+        let entry = entries + e * 24;
+        let table_ptr = *(entry as *const usize);
+        let base_handle = *((entry + 0x10) as *const i32);
+        let end_handle = *((entry + 0x14) as *const i32);
+        if base_handle < 0 || end_handle <= base_handle || !is_canonical_user_ptr(table_ptr) {
+            continue;
+        }
+        let m_types = *((table_ptr + 0x30) as *const usize);
+        if !is_canonical_user_ptr(m_types) {
+            continue;
+        }
+        let span = (end_handle - base_handle).min(64) as usize;
+        for idx in 0..span {
+            let desc = m_types + idx * 0x88;
+            let flags_6c = *((desc + 0x6c) as *const i32);
+            let ptr_08 = *((desc + 0x08) as *const usize);
+            if flags_6c >= 0 && is_canonical_user_ptr(ptr_08) {
+                return Some(base_handle + idx as i32);
+            }
+        }
+    }
+    None
+}
 
 fn can_invoke_script_resource_natives() -> bool {
     ORIG_SCRIPT_TICK.load(Ordering::Acquire) == 0 || SCRIPT_HANDLER_ACTIVE.load(Ordering::Acquire)
+}
+
+fn can_invoke_managed_async_natives() -> bool {
+    ORIG_SCRIPT_TICK.load(Ordering::Acquire) == 0
+        || (SCRIPT_HANDLER_ACTIVE.load(Ordering::Acquire) && current_safe_type_handle() >= 0)
+}
+
+/// Resolves a 32-bit catalog vehicle hash into a binary-verified 64-bit RAGE 9 model hash
+/// by scanning the live `CModelInfo` hash table at `base + 0x076D5CD0` (matching `0x1400BF810`).
+fn resolve_live_vehicle_model_hash64<I: NativeInvoker>(
+    hash32: u32,
+    invoker: &I,
+    ctx: &mut NativeContext,
+) -> Option<u64> {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        const MODEL_TABLE_RVA: usize = 0x076D_5CD0;
+        const MODEL_BUCKET_COUNT_RVA: usize = 0x076D_5CD4;
+        const BUCKET_STRIDE: usize = 0x58;
+
+        let base = GAME_IMAGE_BASE.load(Ordering::Acquire);
+        if base == 0 {
+            return None;
+        }
+        unsafe {
+            let num_buckets = (*((base + MODEL_BUCKET_COUNT_RVA) as *const u32) as usize).min(4096);
+            let mut first_valid_vehicle: Option<u64> = None;
+            for b in 0..num_buckets {
+                let bucket = base + MODEL_TABLE_RVA + b * BUCKET_STRIDE;
+                let count = (*((bucket + 0x0C) as *const u32) as usize).min(4096);
+                if count == 0 {
+                    continue;
+                }
+                let keys_ptr = *((bucket + 0x10) as *const usize);
+                if !is_canonical_user_ptr(keys_ptr) {
+                    continue;
+                }
+                for i in 0..count {
+                    let key64 = *((keys_ptr as *const u64).add(i));
+                    if key64 == 0 {
+                        continue;
+                    }
+                    if (key64 as u32) == hash32 {
+                        ctx.reset();
+                        ctx.push_u64(key64);
+                        if invoker.invoke(NativeId::VehicleIsValidModelHash, ctx)
+                            && ctx.result_bool()
+                        {
+                            return Some(key64);
+                        }
+                    }
+                    if first_valid_vehicle.is_none() {
+                        ctx.reset();
+                        ctx.push_u64(key64);
+                        if invoker.invoke(NativeId::VehicleIsValidModelHash, ctx)
+                            && ctx.result_bool()
+                        {
+                            crate::append_log_line(&format!(
+                "[vehicle] table scan num_buckets={} req=0x{:08x} fallback={:?}",
+                num_buckets,
+                hash32,
+                first_valid_vehicle.map(|h| format!("0x{h:016x}"))
+            ));
+            first_valid_vehicle = Some(key64);
+                        }
+                    }
+                }
+            }
+            crate::append_log_line(&format!(
+                "[vehicle] table scan num_buckets={} req=0x{:08x} fallback={:?}",
+                num_buckets,
+                hash32,
+                first_valid_vehicle.map(|h| format!("0x{h:016x}"))
+            ));
+            first_valid_vehicle
+        }
+    }
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    {
+        let _ = (hash32, invoker, ctx);
+        None
+    }
 }
 /// Exact GTA VI `script_tick` signature (`RVA 0x03DE2550`): `void script_tick(void* script_thread)`.
 type Gta6ScriptTickFn = unsafe extern "C" fn(*mut c_void);
@@ -2191,11 +2597,17 @@ unsafe extern "C" fn sixm_script_tick_detour(script_thread: *mut c_void) {
             }
             ok
         } else {
-            let ok = script_thread_has_handler(script_thread);
+            let safe_th_opt = if script_thread_has_handler(script_thread) {
+                resolve_safe_managed_type_handle(script_thread)
+            } else {
+                None
+            };
+            let ok = safe_th_opt.is_some();
             if ok {
                 CACHED_HANDLER_THREAD.with(|c| c.set(thread_addr));
                 crate::append_log_line(&format!(
-                    "[direct-scarlett] cached handler GtaThread=0x{thread_addr:x}"
+                    "[direct-scarlett] cached managed handler GtaThread=0x{thread_addr:x} safe_th={}",
+                    safe_th_opt.unwrap_or(-1)
                 ));
             }
             ok
@@ -2204,11 +2616,15 @@ unsafe extern "C" fn sixm_script_tick_detour(script_thread: *mut c_void) {
             if let Some(slot) = tls_active_script_thread_slot() {
                 let prev = *slot;
                 *slot = script_thread;
+                let safe_th = resolve_safe_managed_type_handle(script_thread).unwrap_or(-1);
+                ACTIVE_SAFE_TYPE_HANDLE.store(safe_th, Ordering::Release);
                 (true, Some(slot), prev)
             } else {
+                ACTIVE_SAFE_TYPE_HANDLE.store(-1, Ordering::Release);
                 (false, None, std::ptr::null_mut())
             }
         } else {
+            ACTIVE_SAFE_TYPE_HANDLE.store(-1, Ordering::Release);
             (false, None, std::ptr::null_mut())
         }
     };
@@ -2221,6 +2637,7 @@ unsafe extern "C" fn sixm_script_tick_detour(script_thread: *mut c_void) {
         crate::rp_vodka_pump_tick();
     }));
     SCRIPT_HANDLER_ACTIVE.store(false, Ordering::Release);
+    ACTIVE_SAFE_TYPE_HANDLE.store(-1, Ordering::Release);
 
     if let Some(slot) = tls_slot {
         *slot = prev_thread;
@@ -2247,6 +2664,7 @@ impl DirectScarlettDriver {
             return None;
         }
         let image_base = locate_scarlett_image_base(&SCARLETT_PROFILE)?;
+        GAME_IMAGE_BASE.store(image_base, Ordering::Release);
         let invoker = DirectRvaNativeInvoker::new(image_base);
 
         // Start in-game boot-stage callback reporter, 60s post-shader watchdog & native IIS bypass

@@ -188,7 +188,7 @@ pub const SCARLETT_1_0_2_1_NATIVES: &[NativeEntry] = &[
     NativeEntry { id: NativeId::SetPedIntoVehicle, name: "PED::SET_PED_INTO_VEHICLE", hash: 0x61E3F9C208A4F29D, rva: 0x04BF_8EA0 },
     // Vehicle Spawn & Tuning (journal#64)
     NativeEntry { id: NativeId::VehicleIsValidModelHash, name: "VEHICLE::_VEHICLE_IS_VALID_MODEL_HASH", hash: 0x34EC359184E16AE4, rva: 0x04A9_6E20 },
-    NativeEntry { id: NativeId::CreateVehicleAsync, name: "VEHICLE::_CREATE_VEHICLE_ASYNC", hash: 0xD726B338CE1546BF, rva: 0x04A8_01F0 },
+    NativeEntry { id: NativeId::CreateVehicleAsync, name: "VEHICLE::_CREATE_VEHICLE_FROM_SETUP_ASYNC", hash: 0xE964952958DEF7B3, rva: 0x04A8_0260 },
     NativeEntry { id: NativeId::DeleteVehicle, name: "VEHICLE::DELETE_VEHICLE", hash: 0x73B58F071DF56F62, rva: 0x04A8_0530 },
     NativeEntry { id: NativeId::SetVehicleModKit, name: "VEHICLE::SET_VEHICLE_MOD_KIT", hash: 0x3A33F4F946FA55EE, rva: 0x04A9_3DF0 },
     NativeEntry { id: NativeId::SetVehicleLivery, name: "VEHICLE::SET_VEHICLE_LIVERY", hash: 0xED60C59FF0F96510, rva: 0x04A8_C7D0 },

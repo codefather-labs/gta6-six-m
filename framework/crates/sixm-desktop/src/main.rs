@@ -329,6 +329,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }) => {
                 overlay_window.set_outer_position(LogicalPosition::new(x as f64, y as f64));
                 overlay_window.set_inner_size(LogicalSize::new(w as f64, h as f64));
+                #[cfg(windows)]
+                {
+                    extern "system" {
+                        fn ShowWindow(h_wnd: isize, n_cmd_show: i32) -> i32;
+                    }
+                    // SW_SHOWNOACTIVATE (4) / SW_HIDE (0): NEVER steal focus from vodka.exe!
+                    unsafe {
+                        ShowWindow(overlay_hwnd, if visible { 4 } else { 0 });
+                    }
+                }
+                #[cfg(not(windows))]
                 overlay_window.set_visible(visible);
             }
             Event::UserEvent(WinCmd::OverlaySetClickThrough(ct)) => {
