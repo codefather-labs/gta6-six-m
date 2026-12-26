@@ -501,7 +501,7 @@ async fn compat_spawn_weapon_apparel_and_unknown_event_tap_with_callbacks() {
     use sixm_protocol::{AdminAction, Vec3};
 
     std::env::set_var("SIXM_ENABLE_SCRIPT_EVENT_TAP", "1");
-    assert_eq!(SCARLETT_1_0_2_1_NATIVES.len(), 98);
+    assert_eq!(SCARLETT_1_0_2_1_NATIVES.len(), 99);
 
     let called = std::sync::Arc::new(std::sync::Mutex::new(Vec::<NativeId>::new()));
     let called_clone = called.clone();

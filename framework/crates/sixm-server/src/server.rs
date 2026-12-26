@@ -91,6 +91,7 @@ pub struct ConnectedSession {
     pub appearance: Option<sixm_protocol::PlayerAppearanceState>,
     pub radio_channel: Option<u32>,
     pub auto_spawn_teleported: bool,
+    pub idle_callback_sent: bool,
     pub telemetry: Option<sixm_protocol::PlayerTelemetrySnapshot>,
     pub key_ring: SessionKeyRing,
     pub kick_tx: Arc<Mutex<Option<oneshot::Sender<String>>>>,
@@ -1450,17 +1451,29 @@ impl<S: StoragePort + 'static> RpServerState<S> {
                 let is_idle = stamped.kind == GameEventKind::OnIdle;
                 let is_spawn = stamped.kind == GameEventKind::OnSpawn;
                 if is_idle || is_spawn {
-                    let user_opt = self
-                        .sessions
-                        .read()
-                        .unwrap()
-                        .get(&session_id)
-                        .and_then(|s| s.display_name.clone().or_else(|| s.username.clone()));
+                    let (user_opt, should_notify) = {
+                        let mut sessions = self.sessions.write().unwrap();
+                        if let Some(s) = sessions.get_mut(&session_id) {
+                            let name = s.display_name.clone().or_else(|| s.username.clone());
+                            // Fire spawn once, and idle once on first world idle (avoid walk/stop spam)
+                            let fire = if is_spawn {
+                                true
+                            } else if !s.idle_callback_sent {
+                                s.idle_callback_sent = true;
+                                true
+                            } else {
+                                false
+                            };
+                            (name, fire)
+                        } else {
+                            (None, false)
+                        }
+                    };
                     let is_bot = user_opt
                         .as_deref()
                         .map(|n| n.to_ascii_lowercase().contains("bot"))
                         .unwrap_or(false);
-                    if !is_bot {
+                    if should_notify && !is_bot {
                         let cb_url = std::env::var("SIXM_HARNESS_CALLBACK_URL")
                             .ok()
                             .or_else(|| std::env::var("SIXM_ANTICHEAT_CALLBACK_URL").ok())
@@ -2503,6 +2516,15 @@ async fn handle_admin_money<S: StoragePort + 'static>(
             character: updated.to_dto(),
             inventory: inv.to_dto(),
         });
+        // Also push signed PED::SET_PED_MONEY to the live game adapter so in-game HUD cash updates!
+        let _ = dispatch_admin_to_session(
+            &state,
+            Some(sid),
+            sixm_protocol::AdminAction::SetCash {
+                amount: updated.cash.clamp(0, i32::MAX as i64) as i32,
+            },
+            "set_cash",
+        );
     }
     (
         StatusCode::OK,
@@ -3687,6 +3709,7 @@ async fn handle_ws_connection<S: StoragePort + 'static>(
                 appearance: None,
                 radio_channel: None,
                 auto_spawn_teleported: false,
+                idle_callback_sent: false,
                 telemetry: None,
                 key_ring: SessionKeyRing::new_random(session_id),
                 kick_tx: Arc::new(Mutex::new(Some(kick_tx))),

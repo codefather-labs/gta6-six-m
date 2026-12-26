@@ -689,6 +689,10 @@ pub enum AdminAction {
     SetHealth {
         health: u16,
     },
+    /// Authoritative in-game ped cash sync (`PED::SET_PED_MONEY`).
+    SetCash {
+        amount: i32,
+    },
     ApplyDamage {
         health_damage: u16,
         armor_damage: u16,

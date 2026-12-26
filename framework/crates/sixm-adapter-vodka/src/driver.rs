@@ -1075,25 +1075,42 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
             }
 
             if model_ready {
-                // Binary-verified RAGE 9 1.0.2.1 PED::_CREATE_PED_WITH_FLAGS (0x04BC9040) 12-slot ABI:
-                // [+0x00]=u64 model_hash (lo32 read by mov ecx,[rax]), [+0x08..+0x18]=ScrVec3 pos,
-                // [+0x18]=f32 heading, [+0x20]=bool isNet (false), [+0x28]=bool bScriptHostPed (false:
-                // avoids CGameScriptHandler::RegisterResource crash on non-mission threads),
-                // [+0x30]=bool, [+0x38]=u64, [+0x40]=bool, [+0x48]=u64, [+0x50]=u64, [+0x58]=u32 -> ret[0]=handle
-                ctx.reset();
-                ctx.push_u64(effective_model_hash);
-                ctx.push_vec3(transform.position);
-                ctx.push_f32(transform.heading);
-                ctx.push_bool(false);
-                ctx.push_bool(false);
-                ctx.push_bool(false);
-                ctx.push_u64(0);
-                ctx.push_bool(false);
-                ctx.push_u64(0);
-                ctx.push_u64(0);
-                ctx.push_u32(0);
-                let ok_invoke = self.invoker.invoke(NativeId::CreatePedWithFlags, &mut ctx);
-                let raw_handle = ctx.result_handle();
+                let (ok_invoke, raw_handle) = if effective_model_hash > (u32::MAX as u64) {
+                    // Binary-verified RAGE 9 1.0.2.1 PED::_CREATE_PED_64 (0x04BC8DC0) 13-slot 64-bit hash ABI:
+                    // [+0x00]=u64 model_hash (48 8B 08), [+0x08..+0x18]=ScrVec3 pos, [+0x18]=f32 heading,
+                    // [+0x20]=bool isNet, [+0x28]=bool bScriptHost, [+0x30]=u64, [+0x38]=u64,
+                    // [+0x40]=u32, [+0x48]=u32, [+0x50..+0x60]=ScrVec3(0), [+0x60]=u32 -> ret[0]=handle
+                    ctx.reset();
+                    ctx.push_u64(effective_model_hash);
+                    ctx.push_vec3(transform.position);
+                    ctx.push_f32(transform.heading);
+                    ctx.push_bool(false);
+                    ctx.push_bool(false);
+                    ctx.push_u64(0);
+                    ctx.push_u64(0);
+                    ctx.push_u32(0);
+                    ctx.push_u32(0);
+                    ctx.push_vec3(Vec3::default());
+                    ctx.push_u32(0);
+                    let ok = self.invoker.invoke(NativeId::CreatePed64, &mut ctx);
+                    (ok, ctx.result_handle())
+                } else {
+                    // Binary-verified RAGE 9 1.0.2.1 PED::_CREATE_PED_WITH_FLAGS (0x04BC9040) 12-slot ABI:
+                    ctx.reset();
+                    ctx.push_u64(effective_model_hash);
+                    ctx.push_vec3(transform.position);
+                    ctx.push_f32(transform.heading);
+                    ctx.push_bool(false);
+                    ctx.push_bool(false);
+                    ctx.push_bool(false);
+                    ctx.push_u64(0);
+                    ctx.push_bool(false);
+                    ctx.push_u64(0);
+                    ctx.push_u64(0);
+                    ctx.push_u32(0);
+                    let ok = self.invoker.invoke(NativeId::CreatePedWithFlags, &mut ctx);
+                    (ok, ctx.result_handle())
+                };
                 let handle = if ok_invoke && raw_handle.is_valid() {
                     crate::append_log_line(&format!(
                         "[remote_ped] SPAWNED id={} model=0x{:016x} handle=0x{:016x}:{:016x} pos=({:.1},{:.1},{:.1})",
@@ -1302,6 +1319,17 @@ impl<I: NativeInvoker> DirectScarlettEngine<I> {
                 ctx.push_bool(false);
                 ctx.push_bool(false);
                 self.invoker.invoke(NativeId::SetEntityHealth, ctx);
+            }
+            AdminAction::SetCash { amount } => {
+                // Binary-verified RAGE 9 1.0.2.1 PED::SET_PED_MONEY (0x04BDA140): (EntityHandle128, i32)
+                ctx.reset();
+                ctx.push_handle(ped);
+                ctx.push_i32(*amount);
+                self.invoker.invoke(NativeId::SetPedMoney, ctx);
+                crate::append_log_line(&format!(
+                    "[money] SET_PED_MONEY ped=0x{:016x}:{:016x} amount={}",
+                    ped.hi, ped.lo, amount
+                ));
             }
             AdminAction::ApplyDamage {
                 health_damage,
@@ -2047,6 +2075,18 @@ unsafe extern "C" fn sixm_script_tick_detour(script_thread: *mut c_void) {
         let orig: Gta6ScriptTickFn = std::mem::transmute(orig_addr);
         orig(script_thread);
     }
+
+    // Fast-path FPS guard: throttle BEFORE any VirtualQuery / vtable check so 99.9% of
+    // per-frame scrThread::Run calls cost only a single thread-local counter check (0 syscalls!).
+    let should_pump = LAST_PUMP_MS.with(|c| {
+        let n = c.get().wrapping_add(1);
+        c.set(n);
+        n % 64 == 0
+    });
+    if !should_pump {
+        return;
+    }
+
     let already_in = IN_SIXM_TICK.with(|c| {
         if c.get() {
             true
@@ -2078,31 +2118,11 @@ unsafe extern "C" fn sixm_script_tick_detour(script_thread: *mut c_void) {
     let (has_handler, tls_slot, prev_thread): (bool, Option<*mut *mut c_void>, *mut c_void) =
         (false, None, std::ptr::null_mut());
 
-    // Once we have a real GtaThread with a CGameScriptHandler, pump at ~60Hz (every 15ms)
-    // instead of 300x per frame across every script thread; if no handler yet (early boot),
-    // still pump telemetry at ~20Hz (50ms).
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
-    let min_interval = if has_handler { 15 } else { 50 };
-    let should_pump = LAST_PUMP_MS.with(|c| {
-        let last = c.get();
-        if last == 0 || now_ms.saturating_sub(last) >= min_interval {
-            c.set(now_ms);
-            true
-        } else {
-            false
-        }
-    });
-
-    if should_pump {
-        SCRIPT_HANDLER_ACTIVE.store(has_handler, Ordering::Release);
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            crate::rp_vodka_pump_tick();
-        }));
-        SCRIPT_HANDLER_ACTIVE.store(false, Ordering::Release);
-    }
+    SCRIPT_HANDLER_ACTIVE.store(has_handler, Ordering::Release);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::rp_vodka_pump_tick();
+    }));
+    SCRIPT_HANDLER_ACTIVE.store(false, Ordering::Release);
 
     if let Some(slot) = tls_slot {
         *slot = prev_thread;
